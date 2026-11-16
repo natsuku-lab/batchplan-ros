@@ -15,8 +15,8 @@ use roxmltree::Document;
 
 use crate::scene::Fnv;
 
-// The batchplan release whose fit invalidated previous models. 0.11 kept the 0.10 fit.
-const FIT: &str = "batchplan 0.10 fit";
+// The 0.11 fork changes the fit's interior tests and sphere bounds.
+const FIT: &str = "batchplan 0.11 fit robust-winding-inscribed-v2";
 
 pub(crate) fn load(urdf: &str, mut options: RobotOptions, dir: Option<&Path>) -> Result<Robot> {
     let Some(dir) = dir else {

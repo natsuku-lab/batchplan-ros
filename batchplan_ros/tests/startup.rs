@@ -184,6 +184,43 @@ fn changing_position_limits_recomputes_the_ignored_pairs() {
 }
 
 #[test]
+fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
+    let fixture = Fixture::new();
+    let urdf = SLIDE.replace(
+        r#"<sphere radius="0.25"/>"#,
+        r#"<box size="0.08 0.08 0.08"/>"#,
+    );
+    let mut options = fixture.options();
+    options.sphere_budget = 17;
+    for (enforce, penetration, entries) in [(false, 0.0, 1), (true, 0.0, 2), (true, 0.002, 3)] {
+        options.sphere_enforce_mesh_bounds = enforce;
+        options.sphere_max_mesh_penetration = penetration;
+        let planner = Planner::try_new(&urdf, None, &options).unwrap();
+        let fit = planner.robot().sphere_fit_options();
+        assert_eq!(fit.budget, 17);
+        assert_eq!(fit.enforce_mesh_bounds, enforce);
+        assert_eq!(fit.max_mesh_penetration, penetration);
+        assert_eq!(
+            fixture.cache_entries(),
+            entries,
+            "each fitting policy has its own entry"
+        );
+    }
+}
+
+#[test]
+fn invalid_mesh_penetration_is_rejected_before_loading_a_robot() {
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.001] {
+        let options = PlannerOptions {
+            sphere_max_mesh_penetration: value,
+            ..Default::default()
+        };
+        let error = Planner::try_new(SLIDE, None, &options).unwrap_err();
+        assert!(error.to_string().contains("sphere_max_mesh_penetration"));
+    }
+}
+
+#[test]
 fn startup_overrides_merge_with_the_limits_file_and_keep_repeated_ros_scopes() {
     let fixture = Fixture::new();
     let limits = fixture.0.join("limits.yaml");

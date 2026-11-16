@@ -39,6 +39,15 @@ use ros_env::visualization_msgs::msg::MarkerArray;
 
 use crate::execution::{Outcome, Waits, execute};
 
+fn mesh_penetration_meters(value: f64) -> Result<f32> {
+    let converted = value as f32;
+    anyhow::ensure!(
+        value.is_finite() && value >= 0.0 && converted.is_finite(),
+        "sphere_max_mesh_penetration must be finite, nonnegative, and representable as f32"
+    );
+    Ok(converted)
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let context = Context::new(args.iter().cloned(), rclrs::InitOptions::default())?;
@@ -89,6 +98,16 @@ fn main() -> Result<()> {
         .read_only()?;
     let sphere_budget =
         usize::try_from(budget_parameter.get()).context("sphere_budget must be nonnegative")?;
+    let mesh_bounds_parameter = node
+        .declare_parameter::<bool>("sphere_enforce_mesh_bounds")
+        .default(false)
+        .read_only()?;
+    let sphere_enforce_mesh_bounds = mesh_bounds_parameter.get();
+    let mesh_penetration_parameter = node
+        .declare_parameter::<f64>("sphere_max_mesh_penetration")
+        .default(0.0)
+        .read_only()?;
+    let sphere_max_mesh_penetration = mesh_penetration_meters(mesh_penetration_parameter.get())?;
     let mut seconds = |name: &str, default: f64| -> Result<Duration> {
         let parameter = node
             .declare_parameter::<f64>(name)
@@ -123,6 +142,8 @@ fn main() -> Result<()> {
         }),
         trajectory_dt: settings.trajectory_dt,
         sphere_budget,
+        sphere_enforce_mesh_bounds,
+        sphere_max_mesh_penetration,
         search: settings.search,
     };
 
@@ -624,4 +645,25 @@ fn default_cache_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("batchplan-ros")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mesh_penetration_meters;
+
+    #[test]
+    fn mesh_penetration_conversion_rejects_nonfinite_negative_and_overflow() {
+        assert_eq!(mesh_penetration_meters(0.0).unwrap(), 0.0);
+        assert_eq!(mesh_penetration_meters(0.002).unwrap(), 0.002f32);
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.001,
+            -1e-300,
+            f64::MAX,
+        ] {
+            assert!(mesh_penetration_meters(value).is_err(), "accepted {value}");
+        }
+    }
 }

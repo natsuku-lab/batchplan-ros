@@ -62,10 +62,25 @@ pub struct PlannerOptions {
     pub world_sdf_voxel_size: f32,
     /// Spheres shared by the selected robot links.
     pub sphere_budget: usize,
+    /// Keep fitted spheres within the collision mesh plus the permitted penetration.
+    pub sphere_enforce_mesh_bounds: bool,
+    /// Maximum permitted sphere overhang in meters when mesh bounds are enforced.
+    pub sphere_max_mesh_penetration: f32,
     /// Spacing of returned waypoints, in seconds.
     pub trajectory_dt: f32,
     /// IK, free-space and Cartesian search settings.
     pub search: SearchOptions,
+}
+
+impl PlannerOptions {
+    fn sphere_options(&self) -> SphereOptions {
+        SphereOptions {
+            budget: self.sphere_budget,
+            enforce_mesh_bounds: self.sphere_enforce_mesh_bounds,
+            max_mesh_penetration: self.sphere_max_mesh_penetration,
+            ..Default::default()
+        }
+    }
 }
 
 impl Default for PlannerOptions {
@@ -77,6 +92,8 @@ impl Default for PlannerOptions {
             device: DeviceKind::Cpu { threads: 0 },
             cache_dir: None,
             sphere_budget: SphereOptions::default().budget,
+            sphere_enforce_mesh_bounds: false,
+            sphere_max_mesh_penetration: 0.0,
             robot_link_roots: vec![],
             world_sdf_voxel_size: SdfOptions::default().voxel,
             trajectory_dt: 0.02,
@@ -177,6 +194,10 @@ impl Planner {
     /// Loads the robot from its URDF and SRDF text: the SRDF's disabled collision pairs and end
     /// effectors, collision spheres fitted once and kept in `o.cache_dir`, and the limits given.
     pub fn try_new(urdf: &str, srdf: Option<&str>, o: &PlannerOptions) -> Result<Self> {
+        anyhow::ensure!(
+            o.sphere_max_mesh_penetration.is_finite() && o.sphere_max_mesh_penetration >= 0.0,
+            "sphere_max_mesh_penetration must be finite and nonnegative"
+        );
         let tree = Tree::parse(urdf)?;
         let parsed = srdf.map(Srdf::parse).transpose()?.unwrap_or_default();
         let partition = workcell::Partition::new(urdf, &o.robot_link_roots)?;
@@ -208,10 +229,7 @@ impl Planner {
             package_dirs: o.package_dirs.clone(),
             joint_limits: crate::limits::for_robot(&tree, &o.joint_limits),
             srdf: srdf.map(str::to_string),
-            spheres: SphereOptions {
-                budget: o.sphere_budget,
-                ..Default::default()
-            },
+            spheres: o.sphere_options(),
             ..Default::default()
         };
         let robot = sphere_cache::load(robot_urdf, options, o.cache_dir.as_deref())?;
@@ -937,9 +955,12 @@ impl Planner {
         }
         let objects = scene::attached(attached, frames)?;
         let mut robot = self.robot.clone();
-        for object in &objects {
+        let policy = self.robot.sphere_fit_options();
+        for mut object in objects {
+            object.spheres.enforce_mesh_bounds = policy.enforce_mesh_bounds;
+            object.spheres.max_mesh_penetration = policy.max_mesh_penetration;
             robot = robot
-                .attach(object)
+                .attach(&object)
                 .map_err(|e| Refusal::new(Code::INVALID_OBJECT_NAME, e.to_string()))?;
         }
         let device = self.device.with_robot(&robot).map_err(crash)?;

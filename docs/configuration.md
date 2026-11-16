@@ -37,8 +37,50 @@ Sphere cache keys include the contents of the collision meshes used by the fit
 and any position limits that override the URDF. Editing a collision mesh in
 place triggers a refit. Changing a position limit recomputes the ignored
 self-collision pairs. The cached model's `source` records the fit's inflation and
-budget scale. Malformed, open, or inconsistently oriented meshes can make the
-actual sphere overhang exceed what those figures suggest.
+budget scale. In unbounded mode, malformed, open, or inconsistently oriented
+meshes can make the actual sphere overhang exceed what those figures suggest.
+
+### Bounded collision spheres
+
+Check out commit `1ef3e70f3cd3bcaad43d1187063f12f5f71cae24` of the `batchplan`
+fork in a sibling `batchplan` directory alongside `batchplan_ros`. Cargo resolves
+the core library from `../../batchplan` relative to its manifest. This 0.11
+revision exposes the mesh-bound fitting options used by the ROS node.
+
+To cap sphere overhang, pass a parameter file at startup.
+
+```yaml
+# bounded-spheres.yaml
+/**:
+  ros__parameters:
+    sphere_budget: 2048
+    sphere_enforce_mesh_bounds: true
+    sphere_max_mesh_penetration: 0.002
+```
+
+```bash
+ros2 launch batchplan_ros planner.launch.py parameters_file:=/absolute/path/bounded-spheres.yaml
+```
+
+`sphere_enforce_mesh_bounds` defaults to `false`. The finite, nonnegative
+`sphere_max_mesh_penetration` is in meters and defaults to `0.0`. With bounds
+enabled, zero keeps spheres wholly inside the closed mesh, while `0.002`
+permits at most 2 mm of overhang. These startup fields are also available on
+`PlannerOptions`. The core equivalents are `SphereOptions::enforce_mesh_bounds`
+and `SphereOptions::max_mesh_penetration`.
+
+Bounded fitting caps each final radius at its clearance to the original
+triangle surface plus the requested limit, rounding inward. The sphere budget
+and penetration limit both hold even where clipping leaves mesh surfaces
+uncovered. Check the `qualify` report's uncovered percentage. Final mesh path
+validation remains enabled.
+
+Bounded mode rejects open, inconsistently wound or nonfinite meshes, invalid
+original sphere centers and missing fitted links. The core revalidates supplied
+and cached models against the geometry and budget. ROS scene attachments and
+per-problem held objects inherit the bounds policy and keep their individual
+budgets. Direct core attachments use their explicit `AttachedObject.spheres`
+options.
 
 ## Collision visualization
 

@@ -16,6 +16,8 @@ ARGUMENTS = {
     "device": ("cpu", str, "'cpu' or 'gpu'"),
     "controller_action": ("", str, "FollowJointTrajectory action used to execute plans"),
     "sphere_budget": ("64", int, "Collision spheres shared by selected robot links"),
+    "sphere_enforce_mesh_bounds": ("false", bool, "Bound sphere overhang without exceeding the budget; surface gaps are permitted"),
+    "sphere_max_mesh_penetration": ("0.0", float, "Maximum sphere overhang in meters when mesh bounds are enforced"),
     "world_sdf_voxel_size": ("0.01", float, "Grid spacing of URDF world meshes' distance grids, in meters"),
     "trajectory_dt": ("0.02", float, "Returned trajectory sample interval in seconds"),
 }
