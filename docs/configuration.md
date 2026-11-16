@@ -32,6 +32,13 @@ These obstacles are part of every request, alongside the request's planning scen
 
 batchplan decides which values, shapes and meshes it can plan with, and the node reports its refusal at startup.
 
+Sphere cache keys include the resolved bytes of referenced collision meshes.
+For links without collision geometry, the key uses their visual meshes. Editing
+a mesh in place invalidates its cached fit. Unused visual meshes do not affect
+the cache key. The cached model's `source` records the fit's inflation and budget
+scale. Malformed, open, or inconsistently oriented meshes can make the actual
+sphere overhang exceed what those figures suggest.
+
 ## Collision visualization
 
 `~/collision_spheres` publishes the collision model as a `visualization_msgs/msg/MarkerArray` with transient-local QoS: add an RViz MarkerArray display with matching durability. Robot spheres are cyan and world obstacles orange, each in its link's frame and frame-locked, so they follow TF. A world mesh is drawn as its triangles. The markers show the URDF's model, not the objects of individual planning scenes.

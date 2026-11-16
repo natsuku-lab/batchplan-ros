@@ -32,7 +32,41 @@ use crate::{
 
 /// The batchplan release whose sphere fit the cache holds: spheres another one fitted are fitted
 /// again. Bump it with a release that changes the fit, as 0.9.0 and 0.10.0 did.
-const FIT: &str = "batchplan 0.10 fit";
+const FIT: &str = "batchplan 0.11 fit";
+
+/// Fingerprint geometry contents, not just URDF filenames: meshes can change in place.
+fn sphere_cache_key(urdf: &str, srdf: Option<&str>, options: &RobotOptions) -> Result<u64> {
+    let mut hash = Fnv::default();
+    hash.write(FIT.as_bytes());
+    hash.write(urdf.as_bytes());
+    hash.write(srdf.unwrap_or_default().as_bytes());
+    hash.write(format!("{:?}", options.spheres).as_bytes());
+    let doc = roxmltree::Document::parse(urdf)?;
+    for link in doc
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("link"))
+    {
+        let geometry = if link.children().any(|node| node.has_tag_name("collision")) {
+            "collision"
+        } else {
+            "visual"
+        };
+        for mesh in link
+            .children()
+            .filter(|node| node.has_tag_name(geometry))
+            .flat_map(|shape| shape.descendants().filter(|node| node.has_tag_name("mesh")))
+        {
+            let filename = mesh.attribute("filename").context("mesh lacks filename")?;
+            let path = world_geometry::mesh_path(filename, &options.package_dirs)?;
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("fingerprinting collision mesh {}", path.display()))?;
+            hash.write_usize(bytes.len());
+            hash.write(&bytes);
+        }
+    }
+    Ok(hash.finish())
+}
 
 type Code = MoveItErrorCodes;
 
@@ -219,14 +253,14 @@ impl Planner {
             },
             ..Default::default()
         };
-        let cached = o.cache_dir.as_ref().map(|dir| {
-            let mut hash = Fnv::default();
-            hash.write(FIT.as_bytes());
-            hash.write(robot_urdf.as_bytes());
-            hash.write(srdf.unwrap_or_default().as_bytes());
-            hash.write(format!("{:?}", options.spheres).as_bytes());
-            dir.join(format!("{:016x}.json", hash.finish()))
-        });
+        let cached = o
+            .cache_dir
+            .as_ref()
+            .map(|dir| {
+                sphere_cache_key(robot_urdf, srdf, &options)
+                    .map(|key| dir.join(format!("{key:016x}.json")))
+            })
+            .transpose()?;
         if let Some(path) = cached.as_ref().filter(|p| p.exists()) {
             options.collision_model = Some(CollisionModel::load(path)?);
             // The cached model already holds the SRDF's pairs.
@@ -1520,4 +1554,91 @@ fn placed(robot: &Robot) -> impl Fn(&scene::WorldLink) -> Vec<Obstacle> + '_ {
 
 fn crash(e: batchplan::Error) -> Refusal {
     Refusal::new(Code::FAILURE, e.to_string())
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "batchplan-mesh-cache-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(path.join("fixture/meshes")).unwrap();
+            std::fs::write(
+                path.join("fixture/package.xml"),
+                "<package><name>fixture</name></package>",
+            )
+            .unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn same_path_mesh_edits_invalidate_sphere_cache() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("fixture/meshes/link.stl");
+        std::fs::write(&path, b"original mesh").unwrap();
+        for filename in [
+            "package://fixture/meshes/link.stl".to_string(),
+            format!("file://{}", path.display()),
+            path.display().to_string(),
+        ] {
+            for geometry in ["collision", "visual"] {
+                let urdf = format!(
+                    "<robot name='fixture'><link name='link'><{geometry}><geometry><mesh filename='{filename}'/></geometry></{geometry}></link></robot>"
+                );
+                let options = RobotOptions {
+                    package_dirs: vec![fixture.0.clone()],
+                    ..Default::default()
+                };
+                let original = sphere_cache_key(&urdf, None, &options).unwrap();
+                assert_eq!(original, sphere_cache_key(&urdf, None, &options).unwrap());
+                // Same filename and length: neither URI nor file size can stand in for the bytes.
+                std::fs::write(&path, b"modified mesh").unwrap();
+                assert_ne!(original, sphere_cache_key(&urdf, None, &options).unwrap());
+                std::fs::write(&path, b"original mesh").unwrap();
+                assert_eq!(original, sphere_cache_key(&urdf, None, &options).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn unused_missing_visual_mesh_does_not_affect_collision_cache() {
+        let fixture = Fixture::new();
+        let options = RobotOptions {
+            package_dirs: vec![fixture.0.clone()],
+            ..Default::default()
+        };
+        let urdf = "<robot name='fixture'><link name='link'><collision><geometry><box size='1 1 1'/></geometry></collision><visual><geometry><mesh filename='package://fixture/meshes/unused.stl'/></geometry></visual></link></robot>";
+        let missing = sphere_cache_key(urdf, None, &options).unwrap();
+        let path = fixture.0.join("fixture/meshes/unused.stl");
+        std::fs::write(&path, b"visual mesh").unwrap();
+        assert_eq!(missing, sphere_cache_key(urdf, None, &options).unwrap());
+        std::fs::write(&path, b"changed visual").unwrap();
+        assert_eq!(missing, sphere_cache_key(urdf, None, &options).unwrap());
+    }
+
+    #[test]
+    fn missing_mesh_cannot_reuse_cached_spheres() {
+        let urdf = "<robot name='fixture'><link name='link'><visual><geometry><mesh filename='package://fixture/meshes/missing.stl'/></geometry></visual></link></robot>";
+        let fixture = Fixture::new();
+        let options = RobotOptions {
+            package_dirs: vec![fixture.0.clone()],
+            ..Default::default()
+        };
+        assert!(sphere_cache_key(urdf, None, &options).is_err());
+    }
 }
