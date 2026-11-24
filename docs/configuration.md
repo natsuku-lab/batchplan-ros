@@ -4,6 +4,7 @@ How `batchplan_planner` divides a workcell URDF between robot and world collisio
 
 - [Workcells](#workcells)
 - [Collision visualization](#collision-visualization)
+- [Joint limits](#joint-limits)
 - [Search settings](#search-settings)
 - [Execution and cancellation](#execution-and-cancellation)
 
@@ -42,6 +43,29 @@ sphere overhang exceed what those figures suggest.
 ## Collision visualization
 
 `~/collision_spheres` publishes the collision model as a `visualization_msgs/msg/MarkerArray` with transient-local QoS: add an RViz MarkerArray display with matching durability. Robot spheres are cyan and world obstacles orange, each in its link's frame and frame-locked, so they follow TF. A world mesh is drawn as its triangles. The markers show the URDF's model, not the objects of individual planning scenes.
+
+## Joint limits
+
+Set `joint_limits_file` to a MoveIt-style YAML file with a top-level `joint_limits`
+map, or pass the same fields as ROS startup parameters. Pass a ROS parameter file
+to `planner.launch.py` with `parameters_file:=...`.
+
+```yaml
+/**:
+  ros__parameters:
+    joint_limits:
+      panda_joint1:
+        has_velocity_limits: true
+        max_velocity: 2.0
+        has_acceleration_limits: true
+        max_acceleration: 3.75
+```
+
+The equivalent command-line parameters use dotted names such as
+`-p joint_limits.panda_joint1.max_velocity:=2.0`. If both sources are supplied,
+the direct parameters override individual file values. The `batchplan` core
+determines how unknown joint names are handled. The planner forwards core joint
+limit warnings to the ROS log.
 
 ## Search settings
 

@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use batchplan_ros::{DeviceKind, Kind, Planner, PlannerOptions, PlannerSettings, SearchOptions};
+use batchplan_ros::{
+    DeviceKind, JointLimitParameters, Kind, Planner, PlannerOptions, PlannerSettings, SearchOptions,
+};
 use rclrs::{
     ActionClient, ActionServer, Context, CreateBasicExecutor, IntoPrimitiveOptions, Node,
     RclrsError, RclrsErrorFilter, RequestedGoal, Service, SpinOptions, log_error, log_info,
@@ -37,10 +39,29 @@ use ros_env::visualization_msgs::msg::MarkerArray;
 
 use crate::execution::{Outcome, Waits, execute};
 
+struct JointLimitLogger;
+
+impl log::Log for JointLimitLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target() == "batchplan::joint_limits" && metadata.level() == log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            rclrs::log_warn!("batchplan_planner", "{}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() -> Result<()> {
-    let context = Context::default_from_env()?;
+    let args: Vec<_> = std::env::args().collect();
+    let context = Context::new(args.iter().cloned(), rclrs::InitOptions::default())?;
     let mut executor = context.create_basic_executor();
     let node = executor.create_node("batchplan_planner")?;
+    log::set_logger(&JointLimitLogger).expect("the planner installs the log bridge once");
+    log::set_max_level(log::LevelFilter::Warn);
 
     let mut text_parameters = vec![];
     let mut duration_parameters = vec![];
@@ -100,17 +121,11 @@ fn main() -> Result<()> {
         response: seconds("controller_response_timeout", 5.0)?,
         margin: seconds("controller_result_margin", 30.0)?,
     };
-    let joint_limits = if limits_file.is_empty() {
-        Default::default()
-    } else {
-        let yaml = std::fs::read_to_string(&limits_file)
-            .with_context(|| format!("reading {limits_file}"))?;
-        batchplan_ros::parse_joint_limits(&yaml)?
-    };
+    let limit_parameters = JointLimitParameters::from_node(&node, &limits_file, &args)?;
     let (settings, _settings_parameters) = declare_settings(&node)?;
     let options = PlannerOptions {
         package_dirs: package_dirs(),
-        joint_limits,
+        joint_limits: limit_parameters.limits,
         ee_links: ee_links.iter().map(|s| s.to_string()).collect(),
         robot_link_roots: robot_link_roots.iter().map(|s| s.to_string()).collect(),
         world_sdf_voxel_size,
