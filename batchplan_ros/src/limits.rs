@@ -7,6 +7,8 @@ use batchplan::JointLimits;
 use rclrs::{DeclarationError, Node, ParameterValue, ReadOnlyParameter};
 use serde::{Deserialize, de::IgnoredAny};
 
+use crate::srdf::Tree;
+
 const PREFIX: &str = "joint_limits.";
 
 #[derive(Default, Deserialize)]
@@ -97,6 +99,26 @@ impl File {
 /// Each joint's limits that the file enables (`has_*_limits: true`).
 pub fn parse(text: &str) -> Result<HashMap<String, JointLimits>> {
     Ok(File::parse(text)?.into_limits())
+}
+
+pub(crate) fn for_robot(
+    tree: &Tree,
+    configured: &HashMap<String, JointLimits>,
+) -> HashMap<String, JointLimits> {
+    configured
+        .iter()
+        .filter_map(|(name, limits)| {
+            if tree.has_limit_joint(name) {
+                Some((name.clone(), *limits))
+            } else {
+                rclrs::log_warn!(
+                    "batchplan_planner",
+                    "ignoring joint_limits for unknown joint '{name}'"
+                );
+                None
+            }
+        })
+        .collect()
 }
 
 /// Startup joint limits and the declarations that keep them visible as read-only ROS parameters.

@@ -245,7 +245,7 @@ impl Planner {
         let mut options = RobotOptions {
             ee_links: hands.clone(),
             package_dirs: o.package_dirs.clone(),
-            joint_limits: o.joint_limits.clone(),
+            joint_limits: crate::limits::for_robot(&tree, &o.joint_limits),
             srdf: srdf.map(str::to_string),
             spheres: SphereOptions {
                 budget: o.sphere_budget,

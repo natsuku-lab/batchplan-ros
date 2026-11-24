@@ -63,9 +63,10 @@ to `planner.launch.py` with `parameters_file:=...`.
 
 The equivalent command-line parameters use dotted names such as
 `-p joint_limits.panda_joint1.max_velocity:=2.0`. If both sources are supplied,
-the direct parameters override individual file values. The `batchplan` core
-determines how unknown joint names are handled. The planner forwards core joint
-limit warnings to the ROS log.
+the direct parameters override individual file values. The planner warns and
+skips entries for joints absent from the robot. Use the expanded names for
+planar joints (`_x`, `_y`, `_theta`) and floating joints (`_x`, `_y`, `_z`,
+`_rx`, `_ry`, `_rz`).
 
 ## Search settings
 

@@ -39,29 +39,11 @@ use ros_env::visualization_msgs::msg::MarkerArray;
 
 use crate::execution::{Outcome, Waits, execute};
 
-struct JointLimitLogger;
-
-impl log::Log for JointLimitLogger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target() == "batchplan::joint_limits" && metadata.level() == log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            rclrs::log_warn!("batchplan_planner", "{}", record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let context = Context::new(args.iter().cloned(), rclrs::InitOptions::default())?;
     let mut executor = context.create_basic_executor();
     let node = executor.create_node("batchplan_planner")?;
-    log::set_logger(&JointLimitLogger).expect("the planner installs the log bridge once");
-    log::set_max_level(log::LevelFilter::Warn);
 
     let mut text_parameters = vec![];
     let mut duration_parameters = vec![];
