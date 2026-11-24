@@ -76,8 +76,9 @@ impl PlannerOptions {
     fn sphere_options(&self) -> SphereOptions {
         SphereOptions {
             budget: self.sphere_budget,
-            enforce_mesh_bounds: self.sphere_enforce_mesh_bounds,
-            max_mesh_penetration: self.sphere_max_mesh_penetration,
+            max_overhang: self
+                .sphere_enforce_mesh_bounds
+                .then_some(self.sphere_max_mesh_penetration),
             ..Default::default()
         }
     }
@@ -164,6 +165,8 @@ impl Motion {
 /// Answers MoveIt planning and IK requests for one robot with batchplan.
 pub struct Planner {
     robot: Robot,
+    /// The fitted robot's overhang limit, inherited by ROS scene attachments.
+    sphere_max_overhang: Option<f32>,
     device: Device,
     meshes: MeshModel,
     tree: Tree,
@@ -224,12 +227,13 @@ impl Planner {
                 );
             }
         }
+        let spheres = o.sphere_options();
         let options = RobotOptions {
             ee_links: hands.clone(),
             package_dirs: o.package_dirs.clone(),
             joint_limits: crate::limits::for_robot(&tree, &o.joint_limits),
             srdf: srdf.map(str::to_string),
-            spheres: o.sphere_options(),
+            spheres,
             ..Default::default()
         };
         let robot = sphere_cache::load(robot_urdf, options, o.cache_dir.as_deref())?;
@@ -271,6 +275,7 @@ impl Planner {
         let virtual_joints = parsed.virtual_joints().to_vec();
         let planner = Self {
             robot,
+            sphere_max_overhang: spheres.max_overhang,
             device,
             meshes,
             tree,
@@ -955,10 +960,8 @@ impl Planner {
         }
         let objects = scene::attached(attached, frames)?;
         let mut robot = self.robot.clone();
-        let policy = self.robot.sphere_fit_options();
         for mut object in objects {
-            object.spheres.enforce_mesh_bounds = policy.enforce_mesh_bounds;
-            object.spheres.max_mesh_penetration = policy.max_mesh_penetration;
+            object.spheres.max_overhang = self.sphere_max_overhang;
             robot = robot
                 .attach(&object)
                 .map_err(|e| Refusal::new(Code::INVALID_OBJECT_NAME, e.to_string()))?;
@@ -1516,4 +1519,72 @@ fn placed(robot: &Robot) -> impl Fn(&scene::WorldLink) -> Vec<Obstacle> + '_ {
 
 fn crash(e: batchplan::Error) -> Refusal {
     Refusal::new(Code::FAILURE, e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use ros_env::moveit_msgs::msg::CollisionObject;
+    use ros_env::shape_msgs::msg::SolidPrimitive;
+
+    use super::*;
+
+    #[test]
+    fn scene_attachments_inherit_the_overhang_limit() {
+        let urdf = r#"<robot name="fixture">
+          <link name="base"/>
+          <link name="tool"><collision><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+          <joint name="slide" type="prismatic">
+            <parent link="base"/><child link="tool"/><axis xyz="1 0 0"/>
+            <limit lower="-0.1" upper="0.1" velocity="1" effort="1"/>
+          </joint>
+        </robot>"#;
+        let options = PlannerOptions {
+            sphere_enforce_mesh_bounds: true,
+            sphere_max_mesh_penetration: 0.0,
+            device: DeviceKind::Cpu { threads: 1 },
+            ..Default::default()
+        };
+        let planner = Planner::try_new(urdf, None, &options).unwrap();
+        let mut object = CollisionObject {
+            id: "carried_box".into(),
+            primitives: vec![SolidPrimitive {
+                type_: SolidPrimitive::BOX,
+                dimensions: [0.08; 3].as_slice().try_into().unwrap(),
+                ..Default::default()
+            }],
+            primitive_poses: vec![Default::default()],
+            ..Default::default()
+        };
+        object.header.frame_id = "tool".into();
+        let attached = AttachedCollisionObject {
+            link_name: "tool".into(),
+            object,
+            ..Default::default()
+        };
+        let scene = PlanningScene::default();
+        let frames = Frames::new(
+            &planner.robot,
+            planner.robot.default_q(),
+            "base",
+            &[],
+            &[],
+            &scene,
+        );
+        let (robot, _, _) = planner
+            .holding(&[&attached], &frames)
+            .unwrap_or_else(|error| panic!("{}", error.message))
+            .expect("the scene contains a box");
+        let fit = robot.qualify().unwrap();
+        let held = fit
+            .links
+            .iter()
+            .find(|link| link.link == "carried_box")
+            .unwrap();
+        assert!(
+            held.overhang <= 1e-6,
+            "the box overhang is {} m",
+            held.overhang
+        );
+        assert!(held.spheres <= 16, "the box used {} spheres", held.spheres);
+    }
 }

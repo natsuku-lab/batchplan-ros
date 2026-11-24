@@ -192,18 +192,39 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
     );
     let mut options = fixture.options();
     options.sphere_budget = 17;
-    for (enforce, penetration, entries) in [(false, 0.0, 1), (true, 0.0, 2), (true, 0.002, 3)] {
+    for (enforce, penetration, entries) in [
+        (false, 0.0, 1),
+        (false, 0.002, 1),
+        (true, 0.0, 2),
+        (true, 0.002, 3),
+    ] {
         options.sphere_enforce_mesh_bounds = enforce;
         options.sphere_max_mesh_penetration = penetration;
         let planner = Planner::try_new(&urdf, None, &options).unwrap();
-        let fit = planner.robot().sphere_fit_options();
-        assert_eq!(fit.budget, 17);
-        assert_eq!(fit.enforce_mesh_bounds, enforce);
-        assert_eq!(fit.max_mesh_penetration, penetration);
+        let fit = planner.robot().qualify().unwrap();
+        assert_eq!(fit.links.len(), 2, "both boxes have fitted spheres");
+        let sphere_count: usize = fit.links.iter().map(|link| link.spheres).sum();
+        assert!(sphere_count <= 17, "the fit used {sphere_count} spheres");
+        let overhang = fit
+            .links
+            .iter()
+            .map(|link| link.overhang)
+            .fold(0.0, f32::max);
+        if enforce {
+            assert!(
+                overhang <= penetration + 1e-6,
+                "{overhang} exceeds {penetration} m"
+            );
+        } else {
+            assert!(
+                overhang > 0.002,
+                "the unbounded fit has {overhang} m of overhang"
+            );
+        }
         assert_eq!(
             fixture.cache_entries(),
             entries,
-            "each fitting policy has its own entry"
+            "each effective fitting policy has its own entry"
         );
     }
 }

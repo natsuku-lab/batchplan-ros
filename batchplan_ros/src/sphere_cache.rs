@@ -15,8 +15,8 @@ use roxmltree::Document;
 
 use crate::scene::Fnv;
 
-// The 0.11 fork changes the fit's interior tests and sphere bounds.
-const FIT: &str = "batchplan 0.11 fit robust-winding-inscribed-v2";
+// The 0.12 fitter applies its overhang limit after selecting spheres.
+const FIT: &str = "batchplan 0.12 fit max-overhang";
 
 pub(crate) fn load(urdf: &str, mut options: RobotOptions, dir: Option<&Path>) -> Result<Robot> {
     let Some(dir) = dir else {

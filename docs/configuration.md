@@ -42,10 +42,9 @@ meshes can make the actual sphere overhang exceed what those figures suggest.
 
 ### Bounded collision spheres
 
-Check out commit `1ef3e70f3cd3bcaad43d1187063f12f5f71cae24` of the `batchplan`
-fork in a sibling `batchplan` directory alongside `batchplan_ros`. Cargo resolves
-the core library from `../../batchplan` relative to its manifest. This 0.11
-revision exposes the mesh-bound fitting options used by the ROS node.
+Build with a sibling `batchplan` checkout that exposes `SphereOptions::max_overhang`.
+The ROS node uses batchplan `0.12.0-beta.1` from `../../batchplan` relative to its
+Cargo manifest. Core `main` at `b6ffaaa` provides this API.
 
 To cap sphere overhang, pass a parameter file at startup.
 
@@ -66,8 +65,8 @@ ros2 launch batchplan_ros planner.launch.py parameters_file:=/absolute/path/boun
 `sphere_max_mesh_penetration` is in meters and defaults to `0.0`. With bounds
 enabled, zero keeps spheres wholly inside the closed mesh, while `0.002`
 permits at most 2 mm of overhang. These startup fields are also available on
-`PlannerOptions`. The core equivalents are `SphereOptions::enforce_mesh_bounds`
-and `SphereOptions::max_mesh_penetration`.
+`PlannerOptions`. The ROS node sets `SphereOptions::max_overhang` to the chosen
+limit when bounds are enabled and to `None` when they are disabled.
 
 Bounded fitting caps each final radius at its clearance to the original
 triangle surface plus the requested limit, rounding inward. The sphere budget
@@ -77,10 +76,9 @@ validation remains enabled.
 
 Bounded mode rejects open, inconsistently wound or nonfinite meshes, invalid
 original sphere centers and missing fitted links. The core revalidates supplied
-and cached models against the geometry and budget. ROS scene attachments and
-per-problem held objects inherit the bounds policy and keep their individual
-budgets. Direct core attachments use their explicit `AttachedObject.spheres`
-options.
+and cached models against the geometry and budget. ROS scene attachments inherit
+the overhang limit and keep their individual budgets. Direct core attachments
+and per-problem held objects use their own sphere options.
 
 ## Collision visualization
 
