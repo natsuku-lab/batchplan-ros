@@ -103,7 +103,7 @@ fn main() -> Result<()> {
         response: seconds("controller_response_timeout", 5.0)?,
         margin: seconds("controller_result_margin", 30.0)?,
     };
-    let limit_parameters = JointLimitParameters::from_node(&node, &limits_file, &args)?;
+    let limit_parameters = JointLimitParameters::try_new(&node, &limits_file, &args)?;
     let (settings, _settings_parameters) = declare_settings(&node)?;
     let options = PlannerOptions {
         package_dirs: package_dirs(),

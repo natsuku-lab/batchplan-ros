@@ -33,12 +33,12 @@ These obstacles are part of every request, alongside the request's planning scen
 
 batchplan decides which values, shapes and meshes it can plan with, and the node reports its refusal at startup.
 
-Sphere cache keys include the resolved bytes of referenced collision meshes.
-For links without collision geometry, the key uses their visual meshes. Editing
-a mesh in place invalidates its cached fit. Unused visual meshes do not affect
-the cache key. The cached model's `source` records the fit's inflation and budget
-scale. Malformed, open, or inconsistently oriented meshes can make the actual
-sphere overhang exceed what those figures suggest.
+Sphere cache keys include the contents of the collision meshes used by the fit
+and any position limits that override the URDF. Editing a collision mesh in
+place triggers a refit. Changing a position limit recomputes the ignored
+self-collision pairs. The cached model's `source` records the fit's inflation and
+budget scale. Malformed, open, or inconsistently oriented meshes can make the
+actual sphere overhang exceed what those figures suggest.
 
 ## Collision visualization
 
@@ -61,12 +61,14 @@ to `planner.launch.py` with `parameters_file:=...`.
         max_acceleration: 3.75
 ```
 
-The equivalent command-line parameters use dotted names such as
-`-p joint_limits.panda_joint1.max_velocity:=2.0`. If both sources are supplied,
-the direct parameters override individual file values. The planner warns and
-skips entries for joints absent from the robot. Use the expanded names for
-planar joints (`_x`, `_y`, `_theta`) and floating joints (`_x`, `_y`, `_z`,
-`_rx`, `_ry`, `_rz`).
+On the command line, use dotted names such as
+`-p joint_limits.panda_joint1.has_velocity_limits:=true` and
+`-p joint_limits.panda_joint1.max_velocity:=2.0`. ROS parameters override
+individual values from the limits file. Enabled limits require finite values.
+Position bounds must be ordered, and velocity, acceleration, and jerk limits
+must be positive. The planner warns and skips entries for joints absent from
+the robot. Use the expanded names for planar joints (`_x`, `_y`, `_theta`) and
+floating joints (`_x`, `_y`, `_z`, `_rx`, `_ry`, `_rz`).
 
 ## Search settings
 

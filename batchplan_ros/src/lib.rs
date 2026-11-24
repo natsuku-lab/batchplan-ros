@@ -12,6 +12,7 @@ mod limits;
 mod planner;
 mod scene;
 mod search;
+mod sphere_cache;
 mod srdf;
 mod state;
 mod trajectory;

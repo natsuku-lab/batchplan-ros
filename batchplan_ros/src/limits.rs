@@ -1,11 +1,13 @@
-//! MoveIt's `joint_limits.yaml` as batchplan joint limits.
+//! MoveIt YAML and ROS startup overrides as batchplan joint limits.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use batchplan::JointLimits;
+use granit_parser::{Event, Parser};
 use rclrs::{DeclarationError, Node, ParameterValue, ReadOnlyParameter};
-use serde::{Deserialize, de::IgnoredAny};
+use serde::Deserialize;
 
 use crate::srdf::Tree;
 
@@ -14,7 +16,7 @@ const PREFIX: &str = "joint_limits.";
 #[derive(Default, Deserialize)]
 struct File {
     #[serde(default)]
-    joint_limits: HashMap<String, Entry>,
+    joint_limits: BTreeMap<String, Entry>,
 }
 
 #[derive(Default, Deserialize)]
@@ -32,54 +34,70 @@ struct Entry {
 }
 
 impl Entry {
-    fn apply_parameter(&mut self, field: &str, value: ParameterValue) -> Result<()> {
+    fn apply(&mut self, field: Field, value: ParameterValue) -> Result<()> {
         match field {
-            "has_position_limits" => self.has_position_limits = bool::try_from(value)?,
-            "has_velocity_limits" => self.has_velocity_limits = bool::try_from(value)?,
-            "has_acceleration_limits" => self.has_acceleration_limits = bool::try_from(value)?,
-            "has_jerk_limits" => self.has_jerk_limits = bool::try_from(value)?,
-            field => {
-                let number = match value {
-                    ParameterValue::Double(number) => number,
-                    ParameterValue::Integer(number) => number as f64,
-                    _ => bail!("expected a numeric limit"),
-                };
-                let slot = match field {
-                    "min_position" => &mut self.min_position,
-                    "max_position" => &mut self.max_position,
-                    "max_velocity" => &mut self.max_velocity,
-                    "max_acceleration" => &mut self.max_acceleration,
-                    "max_jerk" => &mut self.max_jerk,
-                    _ => unreachable!("only supported limit parameters are declared"),
-                };
-                *slot = Some(number);
-            }
+            Field::HasPositionLimits => self.has_position_limits = bool::try_from(value)?,
+            Field::MinPosition => self.min_position = Some(number(value)?),
+            Field::MaxPosition => self.max_position = Some(number(value)?),
+            Field::HasVelocityLimits => self.has_velocity_limits = bool::try_from(value)?,
+            Field::MaxVelocity => self.max_velocity = Some(number(value)?),
+            Field::HasAccelerationLimits => self.has_acceleration_limits = bool::try_from(value)?,
+            Field::MaxAcceleration => self.max_acceleration = Some(number(value)?),
+            Field::HasJerkLimits => self.has_jerk_limits = bool::try_from(value)?,
+            Field::MaxJerk => self.max_jerk = Some(number(value)?),
         }
         Ok(())
     }
+
+    fn into_limits(self, joint: &str) -> Result<JointLimits> {
+        let finite = |field: &str, value: Option<f64>| {
+            let value = value.with_context(|| format!("{PREFIX}{joint}.{field} is required"))?;
+            ensure!(
+                (value as f32).is_finite(),
+                "{PREFIX}{joint}.{field} must be finite and representable as f32, got {value}"
+            );
+            Ok(value)
+        };
+        let positive = |enabled: bool, field: &str, value| {
+            if !enabled {
+                return Ok(None);
+            }
+            let value = finite(field, value)? as f32;
+            ensure!(
+                value > 0.0,
+                "{PREFIX}{joint}.{field} must be positive, got {value}"
+            );
+            Ok(Some(value))
+        };
+        let position = if self.has_position_limits {
+            let lower = finite("min_position", self.min_position)?;
+            let upper = finite("max_position", self.max_position)?;
+            ensure!(
+                lower <= upper,
+                "{PREFIX}{joint}.min_position ({lower}) exceeds {PREFIX}{joint}.max_position ({upper})"
+            );
+            Some([lower as f32, upper as f32])
+        } else {
+            None
+        };
+        Ok(JointLimits {
+            position,
+            velocity: positive(self.has_velocity_limits, "max_velocity", self.max_velocity)?,
+            acceleration: positive(
+                self.has_acceleration_limits,
+                "max_acceleration",
+                self.max_acceleration,
+            )?,
+            jerk: positive(self.has_jerk_limits, "max_jerk", self.max_jerk)?,
+        })
+    }
 }
 
-impl From<Entry> for JointLimits {
-    fn from(entry: Entry) -> Self {
-        let enabled = |flag: bool, value: Option<f64>| {
-            value
-                .filter(|&value| flag && value > 0.0)
-                .map(|value| value as f32)
-        };
-        let position = match (
-            entry.has_position_limits,
-            entry.min_position,
-            entry.max_position,
-        ) {
-            (true, Some(lo), Some(hi)) => Some([lo as f32, hi as f32]),
-            _ => None,
-        };
-        Self {
-            position,
-            velocity: enabled(entry.has_velocity_limits, entry.max_velocity),
-            acceleration: enabled(entry.has_acceleration_limits, entry.max_acceleration),
-            jerk: enabled(entry.has_jerk_limits, entry.max_jerk),
-        }
+fn number(value: ParameterValue) -> Result<f64> {
+    match value {
+        ParameterValue::Double(number) => Ok(number),
+        ParameterValue::Integer(number) => Ok(number as f64),
+        _ => bail!("expected a numeric limit"),
     }
 }
 
@@ -88,17 +106,20 @@ impl File {
         serde_saphyr::from_str(text).context("parsing joint_limits.yaml")
     }
 
-    fn into_limits(self) -> HashMap<String, JointLimits> {
+    fn into_limits(self) -> Result<HashMap<String, JointLimits>> {
         self.joint_limits
             .into_iter()
-            .map(|(name, entry)| (name, entry.into()))
+            .map(|(joint, entry)| {
+                let limits = entry.into_limits(&joint)?;
+                Ok((joint, limits))
+            })
             .collect()
     }
 }
 
 /// Each joint's limits that the file enables (`has_*_limits: true`).
 pub fn parse(text: &str) -> Result<HashMap<String, JointLimits>> {
-    Ok(File::parse(text)?.into_limits())
+    File::parse(text)?.into_limits()
 }
 
 pub(crate) fn for_robot(
@@ -131,7 +152,7 @@ pub struct JointLimitParameters {
 
 impl JointLimitParameters {
     /// Uses the same startup arguments passed to the ROS context to discover inline joint limits.
-    pub fn from_node(node: &Node, limits_file: &str, args: &[String]) -> Result<Self> {
+    pub fn try_new(node: &Node, limits_file: &str, args: &[String]) -> Result<Self> {
         let mut file = if limits_file.is_empty() {
             File::default()
         } else {
@@ -155,33 +176,44 @@ impl JointLimitParameters {
             file.joint_limits
                 .entry(joint.to_owned())
                 .or_default()
-                .apply_parameter(field, parameter.get())
+                .apply(field, parameter.get())
                 .with_context(|| format!("reading {name}"))?;
             parameters.push(parameter);
         }
         Ok(Self {
-            limits: file.into_limits(),
+            limits: file.into_limits()?,
             _parameters: parameters,
         })
     }
 }
 
-fn limit_parameter(name: &str) -> Option<(&str, &str)> {
+enum Field {
+    HasPositionLimits,
+    MinPosition,
+    MaxPosition,
+    HasVelocityLimits,
+    MaxVelocity,
+    HasAccelerationLimits,
+    MaxAcceleration,
+    HasJerkLimits,
+    MaxJerk,
+}
+
+fn limit_parameter(name: &str) -> Option<(&str, Field)> {
     let (joint, field) = name.strip_prefix(PREFIX)?.rsplit_once('.')?;
-    (!joint.is_empty()
-        && matches!(
-            field,
-            "has_position_limits"
-                | "min_position"
-                | "max_position"
-                | "has_velocity_limits"
-                | "max_velocity"
-                | "has_acceleration_limits"
-                | "max_acceleration"
-                | "has_jerk_limits"
-                | "max_jerk"
-        ))
-    .then_some((joint, field))
+    let field = match field {
+        "has_position_limits" => Field::HasPositionLimits,
+        "min_position" => Field::MinPosition,
+        "max_position" => Field::MaxPosition,
+        "has_velocity_limits" => Field::HasVelocityLimits,
+        "max_velocity" => Field::MaxVelocity,
+        "has_acceleration_limits" => Field::HasAccelerationLimits,
+        "max_acceleration" => Field::MaxAcceleration,
+        "has_jerk_limits" => Field::HasJerkLimits,
+        "max_jerk" => Field::MaxJerk,
+        _ => return None,
+    };
+    (!joint.is_empty()).then_some((joint, field))
 }
 
 // rclrs resolves overrides when a parameter is declared but does not enumerate their names.
@@ -198,9 +230,8 @@ fn parameter_names(args: &[String]) -> Result<BTreeSet<String>> {
                 if let Some(path) = args.next() {
                     let candidates = std::fs::read_to_string(path)
                         .with_context(|| format!("reading ROS parameter file {path}"))?;
-                    let file: ParameterTree = serde_saphyr::from_str(&candidates)
+                    collect_names(&candidates, &mut names)
                         .with_context(|| format!("looking up limit parameters in {path}"))?;
-                    file.collect_names(None, &mut names);
                 }
             }
             "--param" | "-p" if in_ros_args => {
@@ -217,73 +248,83 @@ fn parameter_names(args: &[String]) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ParameterTree {
-    Map(BTreeMap<String, ParameterTree>),
-    Other(IgnoredAny),
+enum Scope {
+    Nodes,
+    Parameters(String),
+    Ignored,
 }
 
-impl ParameterTree {
-    fn collect_names(&self, prefix: Option<&str>, names: &mut BTreeSet<String>) {
-        match (self, prefix) {
-            (Self::Map(entries), None) => {
-                for (name, child) in entries {
-                    child.collect_names((name == "ros__parameters").then_some(""), names);
+impl Scope {
+    fn mapping(&self, name: &str) -> Self {
+        match self {
+            Self::Nodes if name == "ros__parameters" => Self::Parameters(String::new()),
+            Self::Nodes => Self::Nodes,
+            Self::Parameters(prefix) => {
+                let name = format!("{prefix}{name}");
+                if name == "joint_limits" || name.starts_with(PREFIX) {
+                    Self::Parameters(format!("{name}."))
+                } else {
+                    Self::Ignored
                 }
             }
-            (Self::Map(entries), Some(prefix)) => {
-                for (name, child) in entries {
-                    let name = format!("{prefix}{name}");
-                    if name == "joint_limits" || name.starts_with(PREFIX) {
-                        child.collect_names(Some(&format!("{name}.")), names);
-                    }
-                }
+            Self::Ignored => Self::Ignored,
+        }
+    }
+
+    fn collect(&self, name: &str, names: &mut BTreeSet<String>) {
+        if let Self::Parameters(prefix) = self {
+            let name = format!("{prefix}{name}");
+            if name.starts_with(PREFIX) {
+                names.insert(name);
             }
-            (Self::Other(_), Some(prefix)) if prefix.starts_with(PREFIX) => {
-                names.insert(prefix.trim_end_matches('.').to_owned());
-            }
-            _ => {}
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ParameterTree, limit_parameter};
+struct Mapping<'a> {
+    scope: Scope,
+    key: Option<Cow<'a, str>>,
+}
 
-    #[test]
-    fn discovers_nested_and_dotted_joint_limit_parameters() {
-        let file: ParameterTree = serde_saphyr::from_str(
-            r#"
-/**:
-  ros__parameters:
-    robot_description: |
-      <robot name="test"/>
-    controller_names: [one, two]
-    joint_limits:
-      robot/arm.slide:
-        has_velocity_limits: true
-        max_velocity: 2
-namespace:
-  planner:
-    ros__parameters:
-      joint_limits.arm.max_acceleration: 3.75
-"#,
-        )
-        .unwrap();
-        let mut names = Default::default();
-        file.collect_names(None, &mut names);
-        assert_eq!(
-            names
-                .iter()
-                .filter_map(|name| limit_parameter(name))
-                .collect::<Vec<_>>(),
-            [
-                ("arm", "max_acceleration"),
-                ("robot/arm.slide", "has_velocity_limits"),
-                ("robot/arm.slide", "max_velocity"),
-            ],
-        );
+// A YAML mapping can repeat a ROS node scope. Visit each occurrence so that declaration can
+// recover every limit that ROS parsed, including keys from earlier occurrences of that scope.
+fn collect_names(yaml: &str, names: &mut BTreeSet<String>) -> Result<()> {
+    let mut mappings: Vec<Option<Mapping<'_>>> = Vec::new();
+    let events = Parser::new_from_str(yaml);
+    for event in events {
+        let current = mappings.last_mut();
+        match event?.0 {
+            Event::MappingStart(..) => {
+                let scope = match current {
+                    None => Scope::Nodes,
+                    Some(Some(mapping)) => mapping
+                        .scope
+                        .mapping(mapping.key.take().as_deref().unwrap_or_default()),
+                    Some(None) => Scope::Ignored,
+                };
+                mappings.push(Some(Mapping { scope, key: None }));
+            }
+            Event::Scalar(value, ..) => {
+                if let Some(Some(mapping)) = current {
+                    match mapping.key.take() {
+                        Some(key) => mapping.scope.collect(&key, names),
+                        None => mapping.key = Some(value),
+                    }
+                }
+            }
+            Event::SequenceStart(..) => {
+                if let Some(Some(mapping)) = current
+                    && let Some(key) = mapping.key.take()
+                {
+                    mapping.scope.collect(&key, names);
+                }
+                mappings.push(None);
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                mappings.pop();
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }

@@ -150,7 +150,7 @@ fn vector(text: Option<&str>, default: Vec3) -> Result<Vec3> {
 }
 
 /// A mesh file's path: `package://name/rest` under `directories`, or an absolute path.
-pub(crate) fn mesh_path(filename: &str, directories: &[PathBuf]) -> Result<PathBuf> {
+fn mesh_path(filename: &str, directories: &[PathBuf]) -> Result<PathBuf> {
     let Some(rest) = filename.strip_prefix("package://") else {
         let path = PathBuf::from(filename.strip_prefix("file://").unwrap_or(filename));
         ensure!(
@@ -159,18 +159,10 @@ pub(crate) fn mesh_path(filename: &str, directories: &[PathBuf]) -> Result<PathB
         );
         return Ok(path);
     };
-    let (package, file) = rest.split_once('/').context("invalid package mesh URI")?;
     directories
         .iter()
-        .find_map(|directory| {
-            let path = directory.join(rest);
-            if path.is_file() {
-                return Some(path);
-            }
-            let path = directory.join(file);
-            (directory.file_name().is_some_and(|name| name == package) && path.is_file())
-                .then_some(path)
-        })
+        .map(|d| d.join(rest))
+        .find(|p| p.is_file())
         .with_context(|| format!("cannot find mesh {filename}"))
 }
 
