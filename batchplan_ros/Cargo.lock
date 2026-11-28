@@ -250,9 +250,9 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "batchplan"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b88fc20b648e23cef87166a724121935e693dd6f97524316447a03ebe6b65c3c"
+checksum = "29004c4c89b256308690beb4ebde7dcdca6b0f6c82ee972407d344b045b7689d"
 dependencies = [
  "anyhow",
  "bytemuck",
