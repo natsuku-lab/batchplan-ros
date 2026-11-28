@@ -31,8 +31,8 @@ use crate::{
 };
 
 /// The batchplan release whose sphere fit the cache holds: spheres another one fitted are fitted
-/// again. Bump it with a release that changes the fit, as 0.9.0 and 0.10.0 did.
-const FIT: &str = "batchplan 0.10 fit";
+/// again. Bump it with a release that changes the fit, as 0.9.0, 0.10.0 and 0.12.0 did.
+const FIT: &str = "batchplan 0.12 fit";
 
 type Code = MoveItErrorCodes;
 
