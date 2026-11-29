@@ -27,7 +27,7 @@ These obstacles are part of every request, alongside the request's planning scen
 | Parameter | Default | Meaning |
 |---|---|---|
 | `robot_link_roots` | `[]` | Links whose strict descendants are the robot; empty for the whole URDF. |
-| `sphere_budget` | `64` | Collision spheres for the robot links. Large robots need more: coarse spheres reach past the geometry and can refuse goals MoveIt accepts. Fits are cached per budget. |
+| `sphere_budget` | unset | Collision spheres for the robot links. Unset, batchplan derives it from the robot: six for each moving link with collision geometry and at least 64 for each hand, so a single arm gets 64 and TIAGo Pro's two arms more. Coarse spheres reach past the geometry and can refuse goals MoveIt accepts. Fits are cached per budget. |
 | `world_sdf_voxel_size` | `0.01` | Grid spacing of a world mesh's distance grid, in meters. |
 
 batchplan decides which values, shapes and meshes it can plan with, and the node reports its refusal at startup.

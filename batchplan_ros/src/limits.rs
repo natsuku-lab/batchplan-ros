@@ -44,6 +44,7 @@ pub fn parse(text: &str) -> Result<HashMap<String, JointLimits>> {
                 velocity: given(e.has_velocity_limits, e.max_velocity),
                 acceleration: given(e.has_acceleration_limits, e.max_acceleration),
                 jerk: given(e.has_jerk_limits, e.max_jerk),
+                torque: None,
             };
             (name, limits)
         })

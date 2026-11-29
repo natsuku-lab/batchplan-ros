@@ -31,8 +31,8 @@ use crate::{
 };
 
 /// The batchplan release whose sphere fit the cache holds: spheres another one fitted are fitted
-/// again. Bump it with a release that changes the fit, as 0.9.0, 0.10.0 and 0.12.0 did.
-const FIT: &str = "batchplan 0.12 fit";
+/// again. Bump it with a release that changes the fit, as 0.9.0, 0.10.0, 0.12.0 and 0.15.0 did.
+const FIT: &str = "batchplan 0.15 fit";
 
 type Code = MoveItErrorCodes;
 
@@ -65,8 +65,8 @@ pub struct PlannerOptions {
     pub robot_link_roots: Vec<String>,
     /// Grid spacing of the distance grids of the URDF's world meshes (meters).
     pub world_sdf_voxel_size: f32,
-    /// Spheres shared by the selected robot links.
-    pub sphere_budget: usize,
+    /// Spheres shared by the selected robot links; `None` derives them from the robot.
+    pub sphere_budget: Option<usize>,
     /// Spacing of returned waypoints, in seconds.
     pub trajectory_dt: f32,
     /// IK, free-space and Cartesian search settings.
@@ -533,7 +533,7 @@ impl Planner {
             .map_or((&self.robot, &self.device, &self.meshes), |h| {
                 (&h.0, &h.1, &h.2)
             });
-        let (world, ids) = scene::world(scene, &frames, &self.grids, robot, &self.world_links)?;
+        let world = scene::world(scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(std::slice::from_ref(&world)).map_err(crash)?;
 
         let contacts = device.contacts(&worlds, &[0], &start, 0.0).map_err(crash)?;
@@ -544,7 +544,7 @@ impl Planner {
             };
             return Err(Refusal::new(
                 Code::START_STATE_IN_COLLISION,
-                format!("the start collides: {}{more}", described(nearest, &ids)),
+                format!("the start collides: {}{more}", described(nearest, &world)),
             ));
         }
         let mut motions: Vec<Motion> = Vec::with_capacity(items.len());
@@ -1155,7 +1155,7 @@ impl Planner {
             hold: vec![],
             holding: None,
         };
-        let (world, _) = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
+        let world = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(&[world]).map_err(crash)?;
         let result = batchplan::follow(device, &worlds, &[path], &options).map_err(crash)?;
         let speed = factor(request.max_velocity_scaling_factor)
@@ -1206,8 +1206,7 @@ impl Planner {
         let target = frames
             .pose_of(&request.pose_stamped.header.frame_id)?
             .mul_pose(scene::pose(&request.pose_stamped.pose));
-        let (world, _) =
-            scene::world(&scene, &frames, &self.grids, &self.robot, &self.world_links)?;
+        let world = scene::world(&scene, &frames, &self.grids, &self.robot, &self.world_links)?;
         let worlds = self.device.upload(&[world]).map_err(crash)?;
         let targets = (0..self.robot.hands())
             .map(|h| (h == hand).then_some(target))
@@ -1433,8 +1432,8 @@ fn timed(
     Ok(sampled)
 }
 
-/// A contact in words, naming the scene object an obstacle comes from (`ids`, per obstacle).
-fn described(contact: &Contact, ids: &[String]) -> String {
+/// A contact in words, naming the scene object an obstacle of `world` comes from.
+fn described(contact: &Contact, world: &World) -> String {
     match contact {
         Contact::World {
             link,
@@ -1444,7 +1443,7 @@ fn described(contact: &Contact, ids: &[String]) -> String {
         } => format!(
             "{link} is {:.1} mm into '{}'",
             -distance * 1e3,
-            ids[*obstacle]
+            world.names[*obstacle]
         ),
         Contact::SelfCollision {
             links: [a, b],

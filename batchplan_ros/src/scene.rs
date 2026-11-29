@@ -190,9 +190,9 @@ impl Grids {
     }
 }
 
-/// The scene's collision objects as one world, for `robot`, and the id of the object each of its
-/// obstacles comes from. The scene is taken as the whole world, whatever each object's operation
-/// says, except that removals are skipped. Its allowed collision matrix lets `robot`'s links touch
+/// The scene's collision objects as one world, for `robot`, each obstacle named for the object
+/// (or URDF world link) it comes from. The scene is taken as the whole world, whatever each
+/// object's operation says, except that removals are skipped. Its allowed collision matrix lets `robot`'s links touch
 /// the objects it allows them to (see [`touches`]).
 pub fn world(
     scene: &PlanningScene,
@@ -200,9 +200,9 @@ pub fn world(
     grids: &Grids,
     robot: &Robot,
     links: &[WorldLink],
-) -> Result<(World, Vec<String>), Refusal> {
+) -> Result<World, Refusal> {
     let mut obstacles = vec![];
-    let mut ids = vec![];
+    let mut names = vec![];
     let mut objects = vec![];
     // The links' obstacles come first, so `touching` is theirs by index.
     let touching: Vec<&[String]> = links
@@ -217,7 +217,7 @@ pub fn world(
                 .iter()
                 .map(|o| o.placed(base.mul_pose(o.pose()))),
         );
-        ids.resize(obstacles.len(), link.name.clone());
+        names.resize(obstacles.len(), link.name.clone());
         objects.push((link.name.as_str(), first..obstacles.len()));
     }
     for object in &scene.world.collision_objects {
@@ -236,14 +236,14 @@ pub fn world(
         let base = frames.pose_of(&object.header.frame_id)?;
         let first = obstacles.len();
         obstacles.extend(shapes(object, base, Some(grids))?);
-        ids.resize(obstacles.len(), object.id.clone());
+        names.resize(obstacles.len(), object.id.clone());
         objects.push((object.id.as_str(), first..obstacles.len()));
     }
-    let world = World {
+    Ok(World {
         touch: touches(&scene.allowed_collision_matrix, &objects, robot, &touching),
+        names,
         ..World::new(obstacles)
-    };
-    Ok((world, ids))
+    })
 }
 
 /// The contacts an allowed collision matrix allows between `robot`'s links (held objects
@@ -315,9 +315,10 @@ pub fn attached(
                 shapes: shapes(&a.object, base, None)?,
                 touch_links: a.touch_links.clone(),
                 spheres: SphereOptions {
-                    budget: 16,
+                    budget: Some(16),
                     ..Default::default()
                 },
+                inertial: None,
             })
         })
         .collect()
