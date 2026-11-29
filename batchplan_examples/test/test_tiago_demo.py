@@ -107,13 +107,13 @@ def test_the_tray_is_carried_level_from_table_to_table(ros):
     legs = tray.carry(send, lambda _: True, FRAME, touch, dict(joints))
     assert [name for name, _ in legs] == ["reach", "approach", "lift", "carry", "lower", "retreat"]
     place = np.linalg.inv(tray.hands(tray.PICK)[0].as_matrix()) @ tray.hands(tray.PICK)[1].as_matrix()
-    drove = 0.0
+    base_y = []
     for name, result in legs:
         trajectory = result.planned_trajectory.joint_trajectory
         start = dict(zip(result.trajectory_start.joint_state.name, result.trajectory_start.joint_state.position))
         for point in trajectory.points:
             q = {**start, **dict(zip(trajectory.joint_names, point.positions))}
-            drove = max(drove, np.hypot(q["base_joint_x"], q["base_joint_y"]))
+            base_y.append(q["base_joint_y"])
             if name not in ("lift", "carry", "lower"):
                 continue
             left, right = transform(robot, q, tray.LEFT), transform(robot, q, tray.RIGHT)
@@ -123,7 +123,9 @@ def test_the_tray_is_carried_level_from_table_to_table(ros):
             turned = np.linalg.norm(SO3.from_matrix(place[:3, :3].T @ now[:3, :3]).log())
             assert tilt <= tray.LEVEL + 1e-3, f"{name}: the tray tilts {np.degrees(tilt):.2f}°"
             assert away <= 2e-3 + 1e-4 and turned <= 0.02 + 1e-3, f"{name}: the right hand strays {away * 1e3:.2f} mm, {turned:.4f} rad"
-    assert drove > 2.0, f"the base drives only {drove:.2f} m from where it starts"
+    (_, wall_y, _), (_, depth, _) = tray.WALL
+    near, far = wall_y - depth / 2, wall_y + depth / 2
+    assert base_y[0] < near and base_y[-1] > far, f"the base goes from y = {base_y[0]:.2f} m to {base_y[-1]:.2f} m, not past the wall ({near:.2f} m to {far:.2f} m)"
 
 
 def test_whole_body_moves_and_the_grippers_run_on_the_robot(ros):
