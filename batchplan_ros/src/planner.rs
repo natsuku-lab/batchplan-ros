@@ -821,14 +821,7 @@ impl Planner {
                 }
             };
             moves_within(robot, hand, &group)?;
-            let path = ToolPath {
-                world: 0,
-                start: start.to_vec(),
-                hand,
-                waypoints: vec![pose],
-                hold: vec![],
-                holding: None,
-            };
+            let path = ToolPath::new(0, start, hand, vec![pose]);
             let mut result = batchplan::follow(s.device, s.worlds, &[path], &s.search.cartesian)
                 .map_err(crash)?;
             if let Some(why) = result.stopped[0] {
@@ -877,6 +870,7 @@ impl Planner {
                 hold: hold.clone(),
                 constraints: constraints.clone(),
                 holding: None,
+                tool_offsets: vec![],
             })
             .collect();
 
@@ -1147,14 +1141,7 @@ impl Planner {
             },
             ..settings.search.cartesian
         };
-        let path = ToolPath {
-            world: 0,
-            start: start.clone(),
-            hand,
-            waypoints,
-            hold: vec![],
-            holding: None,
-        };
+        let path = ToolPath::new(0, start.clone(), hand, waypoints);
         let world = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(&[world]).map_err(crash)?;
         let result = batchplan::follow(device, &worlds, &[path], &options).map_err(crash)?;
@@ -1217,6 +1204,7 @@ impl Planner {
             seed: Some(seed.clone()),
             hold: outside(&self.robot, &group),
             holding: None,
+            tool_offsets: vec![],
         };
         let result =
             solve_ik(&self.device, &worlds, &[problem], &settings.search.ik).map_err(crash)?;
@@ -1309,6 +1297,7 @@ fn candidates(
                 seed: Some(start.to_vec()),
                 hold: hold.clone(),
                 holding: None,
+                tool_offsets: vec![],
             })
             .collect();
         let ik = solve_ik(device, worlds, &problems, &options).map_err(crash)?;

@@ -250,9 +250,9 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "batchplan"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fbae69dda0949a85079cbdb18c96002928c39af9de93451261510a80843b62a"
+checksum = "0f9076cbb36ee9500ffd69ce515cb32cb4f6744fb49c5d100d2d38562effb74c"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2337,3 +2337,7 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "batchplan_ros"
+version = "0.1.0"
