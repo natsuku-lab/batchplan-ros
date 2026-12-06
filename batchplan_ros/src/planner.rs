@@ -824,7 +824,7 @@ impl Planner {
             let path = ToolPath::new(0, start, hand, vec![pose]);
             let mut result = batchplan::follow(s.device, s.worlds, &[path], &s.search.cartesian)
                 .map_err(crash)?;
-            if let Some(why) = result.stopped[0] {
+            if let Some(why) = &result.stopped[0] {
                 return Err(Refusal::new(
                     Code::PLANNING_FAILED,
                     format!(
@@ -997,6 +997,7 @@ impl Planner {
             linear: speed as f32,
             angular: f32::INFINITY,
             near: None,
+            tool_offset: None,
         }))
     }
 
@@ -1366,7 +1367,7 @@ fn moves_within(robot: &Robot, hand: usize, group: &[usize]) -> Result<(), Refus
 }
 
 /// Why a straight line stops short, in words.
-fn stop(why: ToolPathStop) -> &'static str {
+fn stop(why: &ToolPathStop) -> &'static str {
     match why {
         ToolPathStop::Unreachable { .. } => "the next pose is out of reach",
         ToolPathStop::Collision { .. } => "going on would collide",
