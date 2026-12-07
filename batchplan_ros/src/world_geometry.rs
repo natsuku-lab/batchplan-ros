@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use batchplan::glam::{EulerRot, Quat, Vec3};
-use batchplan::{Obstacle, SdfGrid, SdfOptions};
+use batchplan::{Obstacle, Pose, SdfGrid, SdfOptions, Shape};
 use mesh_loader::Loader;
 use ros_env::visualization_msgs::msg::Marker;
 use roxmltree::{Document, Node};
@@ -74,7 +74,7 @@ fn obstacle(
     let origin = collision.children().find(|n| n.has_tag_name("origin"));
     let center = vector(origin.and_then(|n| n.attribute("xyz")), Vec3::ZERO)?;
     let rpy = vector(origin.and_then(|n| n.attribute("rpy")), Vec3::ZERO)?;
-    let rotation = Quat::from_euler(EulerRot::ZYX, rpy.z, rpy.y, rpy.x);
+    let at = Pose::new(center, Quat::from_euler(EulerRot::ZYX, rpy.z, rpy.y, rpy.x));
     let shape = collision
         .children()
         .find(|n| n.has_tag_name("geometry"))
@@ -89,35 +89,26 @@ fn obstacle(
     Ok(match shape.tag_name().name() {
         "box" => {
             let half_extents = vector(shape.attribute("size"), Vec3::ZERO)? * 0.5;
-            let cuboid = Obstacle::Cuboid {
-                center,
-                rotation,
-                half_extents,
-            };
-            (cuboid, None)
+            (Obstacle::new(Shape::Cuboid { half_extents }, at), None)
         }
         "sphere" => {
             let radius = number("radius")?;
-            (Obstacle::Sphere { center, radius }, None)
+            (Obstacle::new(Shape::Sphere { radius }, at), None)
         }
         "cylinder" => {
-            let cylinder = Obstacle::Cylinder {
-                center,
-                rotation,
+            let cylinder = Shape::Cylinder {
                 radius: number("radius")?,
                 half_height: number("length")? * 0.5,
             };
-            (cylinder, None)
+            (Obstacle::new(cylinder, at), None)
         }
         // `length` is the length of the segment between the caps' centers.
         "capsule" => {
-            let capsule = Obstacle::Capsule {
-                center,
-                rotation,
+            let capsule = Shape::Capsule {
                 radius: number("radius")?,
                 half_length: number("length")? * 0.5,
             };
-            (capsule, None)
+            (Obstacle::new(capsule, at), None)
         }
         "mesh" => {
             let filename = shape
@@ -128,12 +119,10 @@ fn obstacle(
             let (vertices, triangles) = load_mesh(&path, scale)?;
             let grid = SdfGrid::from_mesh(&vertices, &triangles, sdf)
                 .with_context(|| format!("mesh {}", path.display()))?;
-            let grid = Obstacle::Sdf {
+            let grid = Shape::Sdf {
                 grid: Arc::new(grid),
-                center,
-                rotation,
             };
-            (grid, Some((vertices, triangles)))
+            (Obstacle::new(grid, at), Some((vertices, triangles)))
         }
         other => bail!("unsupported collision geometry: {other}"),
     })
@@ -196,12 +185,12 @@ mod tests {
             world_model(urdf, Some(&robot), &[], &SdfOptions::default()).unwrap();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].name, "wall");
-        match links[0].obstacles[0] {
-            Obstacle::Cuboid {
-                center,
-                rotation,
-                half_extents,
-            } => {
+        let Pose {
+            position: center,
+            rotation,
+        } = links[0].obstacles[0].pose;
+        match links[0].obstacles[0].shape {
+            Shape::Cuboid { half_extents } => {
                 assert_eq!(center, batchplan::glam::Vec3::new(1., 2., 3.));
                 assert_eq!(half_extents, batchplan::glam::Vec3::new(1., 2., 3.));
                 assert!(
@@ -248,7 +237,7 @@ mod tests {
 
         std::fs::write(dir.join("closed.stl"), facets(&closed)).unwrap();
         let (links, markers) = model("closed.stl").unwrap();
-        let Obstacle::Sdf { grid, .. } = &links[0].obstacles[0] else {
+        let Shape::Sdf { grid } = &links[0].obstacles[0].shape else {
             panic!("expected a distance grid");
         };
         // The unit tetrahedron at half its size, as scaled.

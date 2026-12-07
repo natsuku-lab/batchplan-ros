@@ -39,7 +39,7 @@ The demo runs on Linux or macOS (Apple silicon), without MoveIt or a GPU. Use `p
 |---|---|---|
 | `~/move_group` | `moveit_msgs/action/MoveGroup` | Plan and optionally execute a motion. |
 | `~/sequence_move_group` | `moveit_msgs/action/MoveGroupSequence` | Plan a sequence with optional blended joins. |
-| `~/compute_ik` | `moveit_msgs/srv/GetPositionIK` | Solve IK for the requested group. |
+| `~/compute_ik` | `moveit_msgs/srv/GetPositionIK` | Solve IK for the requested group. A nonfinite seed or one beyond joint-limit tolerance returns `INVALID_ROBOT_STATE`. |
 | `~/compute_cartesian_path` | `moveit_msgs/srv/GetCartesianPath` | Follow straight-line waypoints and report the completed fraction. |
 
 Planning requests supply the scene through `planning_options.planning_scene_diff`. Multiple unconstrained goal alternatives are batched; the shortest valid path wins. Set `planner_id: "LIN"` for a straight-line move to a pose goal.
@@ -71,7 +71,7 @@ In an existing ROS 2 Lyrical or Jazzy workspace, with Rust 1.90 or later, `colco
 ## Configuration
 
 - **Workcells:** `robot_link_roots` keeps fixed tables and fixtures out of the robot's sphere fit and plans around them as world geometry.
-- **Search settings:** IK, planning and sampling settings are ROS parameters at startup and MoveIt planner parameters while running.
+- **Search settings:** Set the batchplan 0.19 search budget with `planning.max_samples` and the search and shortcut clearance with `planning.clearance`. The node accepts these settings as ROS parameters at startup and MoveIt planner parameters while running.
 - **Cancellation:** cancelling an action stops planning or the controller's goal; every wait on the controller is bounded, and a stop it does not confirm is `CONTROL_FAILED`.
 - **Visualization:** `~/collision_spheres` publishes the collision model as RViz markers.
 

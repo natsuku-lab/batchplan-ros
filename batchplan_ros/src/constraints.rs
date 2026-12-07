@@ -14,7 +14,7 @@
 use std::f32::consts::PI;
 
 use batchplan::glam::Vec3;
-use batchplan::{HandConstraint, Pose};
+use batchplan::{Hand, HandConstraint, Pose};
 use ros_env::moveit_msgs::msg::{
     Constraints, MoveItErrorCodes as Code, OrientationConstraint, PositionConstraint,
 };
@@ -124,10 +124,10 @@ fn orientation(
     }
     let rotation = frame.rotation * scene::rotation(&o.orientation);
     Ok(HandConstraint {
-        relative_to,
+        relative_to: relative_to.map(Hand),
         tilt: x.min(y),
         twist: z,
-        ..HandConstraint::new(hand, Pose::new(Vec3::ZERO, rotation))
+        ..HandConstraint::new(Hand(hand), Pose::new(Vec3::ZERO, rotation))
     })
 }
 
@@ -179,8 +179,8 @@ fn position(
         ));
     }
     Ok(HandConstraint {
-        relative_to,
+        relative_to: relative_to.map(Hand),
         position: Vec3::new(x, y, z),
-        ..HandConstraint::new(hand, Pose::new(center.position, center.rotation))
+        ..HandConstraint::new(Hand(hand), Pose::new(center.position, center.rotation))
     })
 }

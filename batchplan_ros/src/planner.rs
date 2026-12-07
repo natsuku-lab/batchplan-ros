@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::hash::Hasher;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
@@ -10,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use batchplan::{
-    CollisionModel, CollisionWeights, Contact, Device, HandConstraint, HandSpeed, IkOptions,
-    IkProblem, JointLimits, JointTrajectory, MeshModel, Obstacle, PlanOptions, PlanProblem,
-    PlanResult, Pose, Robot, RobotOptions, SdfOptions, Sequence, SphereOptions, ToolPath,
-    ToolPathOptions, ToolPathStop, Trajectory, World, Worlds, solve_ik,
+    CollisionModel, Contact, Device, Hand, HandConstraint, HandSpeed, IkOptions, IkProblem,
+    JointLimits, JointTrajectory, MeshModel, Obstacle, PlanOptions, PlanProblem, Pose, Robot,
+    RobotOptions, SdfOptions, Sequence, SphereOptions, Timing, ToolPath, ToolPathOptions,
+    Trajectory, World, WorldId, WorldPart, Worlds, solve_ik,
 };
 use ros_env::moveit_msgs::msg::{
     AttachedCollisionObject, MotionPlanRequest, MotionSequenceRequest, MotionSequenceResponse,
@@ -23,16 +22,12 @@ use ros_env::moveit_msgs::srv::{GetCartesianPath_Request, GetCartesianPath_Respo
 use ros_env::sensor_msgs::msg::JointState;
 
 use crate::goals::{self, Goal};
-use crate::scene::{self, Fnv, Frames, Grids};
+use crate::scene::{self, Frames, Grids};
 use crate::srdf::{Srdf, Tree};
 use crate::{
     PlannerSettings, Refusal, SearchOptions, constraints, state, trajectory, workcell,
     world_geometry,
 };
-
-/// The batchplan release whose sphere fit the cache holds: spheres another one fitted are fitted
-/// again. Bump it with a release that changes the fit, as 0.9.0, 0.10.0, 0.12.0 and 0.15.0 did.
-const FIT: &str = "batchplan 0.15 fit";
 
 type Code = MoveItErrorCodes;
 
@@ -103,8 +98,6 @@ pub struct Answer {
     pub planning_time: f64,
 }
 
-/// Positions this close outside a limit are moved onto it.
-const LIMIT_TOLERANCE: f32 = 1e-3;
 /// The first round's time slice for constrained goals, as a fraction of the request's budget.
 const FIRST_SLICE: u32 = 16;
 /// The planner id that asks for the hand to move in a straight line to its goal, as Pilz's
@@ -219,14 +212,11 @@ impl Planner {
             },
             ..Default::default()
         };
-        let cached = o.cache_dir.as_ref().map(|dir| {
-            let mut hash = Fnv::default();
-            hash.write(FIT.as_bytes());
-            hash.write(robot_urdf.as_bytes());
-            hash.write(srdf.unwrap_or_default().as_bytes());
-            hash.write(format!("{:?}", options.spheres).as_bytes());
-            dir.join(format!("{:016x}.json", hash.finish()))
-        });
+        let cached = o
+            .cache_dir
+            .as_ref()
+            .map(|dir| crate::fit_cache::path(dir, robot_urdf, srdf, &options))
+            .transpose()?;
         if let Some(path) = cached.as_ref().filter(|p| p.exists()) {
             options.collision_model = Some(CollisionModel::load(path)?);
             // The cached model already holds the SRDF's pairs.
@@ -247,14 +237,15 @@ impl Planner {
         };
         // batchplan checks obstacles when a world is uploaded: a workcell it refuses is refused
         // here, not at the first request.
-        let fixed = World::new(world_links.iter().flat_map(placed(&robot)).collect());
+        let mut fixed = World::new(world_links.iter().flat_map(placed(&robot)).collect());
         device
             .upload(std::slice::from_ref(&fixed))
             .context("the URDF's world geometry")?;
         // A robot link may touch a world obstacle it rests on in every configuration, as the
         // link above a base that is part of the world does, and one the SRDF pairs it with.
-        let mut touching = fixed.always_touching(&robot).into_iter().peekable();
-        let mut obstacle = 0;
+        fixed.add_always_touching(&robot);
+        // Each link's obstacles in turn, as `fixed` was built of them.
+        let mut obstacles = fixed.iter();
         for link in &mut world_links {
             let paired = parsed.disabled_collisions().iter().filter_map(|(a, b)| {
                 (*a == link.name)
@@ -264,10 +255,9 @@ impl Planner {
             let paired: Vec<&String> = paired.collect();
             for links in &mut link.touching {
                 links.extend(paired.iter().map(|l| l.to_string()));
-                if let Some(touch) = touching.next_if(|t| t.obstacle == obstacle) {
-                    links.extend(touch.links);
-                }
-                obstacle += 1;
+                let (_, obstacle) = obstacles.next().expect("one obstacle of `fixed` each");
+                let resting = obstacle.touch.iter().flat_map(|touch| &touch.links);
+                links.extend(resting.map(ToString::to_string));
             }
         }
         let meshes = MeshModel::try_new(&robot)?;
@@ -295,21 +285,8 @@ impl Planner {
             world_links,
             world_markers,
         };
-        planner.accepts(&planner.defaults)?;
+        planner.defaults.check()?;
         Ok(planner)
-    }
-
-    /// Refuses settings the node or batchplan cannot plan with. batchplan checks its options
-    /// when a solver is called, so each solver is called with nothing to solve.
-    fn accepts(&self, settings: &PlannerSettings) -> Result<()> {
-        settings.check()?;
-        let search = &settings.search;
-        let worlds = self.device.upload(&[World::default()])?;
-        solve_ik(&self.device, &worlds, &[], &search.ik)?;
-        batchplan::plan(&self.device, &worlds, &[], &search.planning)?;
-        batchplan::follow(&self.device, &worlds, &[], &search.cartesian)?;
-        batchplan::join(&self.device, &worlds, &[], &search.join)?;
-        Ok(())
     }
 
     /// The robot it plans for.
@@ -365,7 +342,7 @@ impl Planner {
             self.planner_settings(group, planner)?
         };
         let settings = previous.with_parameters(values)?;
-        self.accepts(&settings)?;
+        settings.check()?;
         self.configurations
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -536,7 +513,9 @@ impl Planner {
         let world = scene::world(scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(std::slice::from_ref(&world)).map_err(crash)?;
 
-        let contacts = device.contacts(&worlds, &[0], &start, 0.0).map_err(crash)?;
+        let contacts = device
+            .contacts(&worlds, &[WorldId(0)], &start, 0.0, &[])
+            .map_err(crash)?;
         if let Some(nearest) = contacts[0].first() {
             let more = match contacts[0].len() - 1 {
                 0 => String::new(),
@@ -595,26 +574,19 @@ impl Planner {
             .iter()
             .filter(|c| c.len() > 1)
             .map(|c| Sequence {
-                world: 0,
+                world: WorldId(0),
                 paths: motions[c.clone()].iter().map(|m| m.path.clone()).collect(),
                 blends: radii[c.start..c.end - 1].to_vec(),
                 constraints: motions[c.start].constraints.clone(),
-                holding: None,
+                holding: vec![],
             })
             .collect();
         let joined = if sequences.is_empty() {
             None
         } else {
-            // A shared blend batch must meet the finest resolution requested by any item.
-            let join = batchplan::JoinOptions {
-                resolution: settings
-                    .iter()
-                    .map(|s| s.search.join.resolution)
-                    .fold(f32::INFINITY, f32::min),
-            };
-            Some(batchplan::join(device, &worlds, &sequences, &join).map_err(crash)?)
+            Some(batchplan::join(device, &worlds, &sequences).map_err(crash)?)
         };
-        let mut joined = joined.iter().flat_map(|j| j.paths.iter().zip(&j.blends));
+        let mut joined = joined.iter().flatten().map(|j| (&j.paths, &j.blends));
 
         // Each stretch of motions joined, timed and clear of the meshes; a lone motion, or motions
         // whose joined stretch grazes the meshes, as planned.
@@ -821,20 +793,23 @@ impl Planner {
                 }
             };
             moves_within(robot, hand, &group)?;
-            let path = ToolPath::new(0, start, hand, vec![pose]);
-            let mut result = batchplan::follow(s.device, s.worlds, &[path], &s.search.cartesian)
+            let path = ToolPath::new(start, Hand(hand), vec![pose]);
+            let followed = batchplan::follow(s.device, s.worlds, &[path], &s.search.cartesian)
                 .map_err(crash)?;
-            if let Some(why) = &result.stopped[0] {
+            let result = followed
+                .into_iter()
+                .next()
+                .expect("one path has one answer");
+            if let Some(why) = &result.stopped {
                 return Err(Refusal::new(
                     Code::PLANNING_FAILED,
                     format!(
-                        "the straight line stops {:.0}% of the way: {}",
-                        100.0 * result.fraction[0],
-                        stop(why)
+                        "the straight line stops {:.0}% of the way: {why}",
+                        100.0 * result.fraction
                     ),
                 ));
             }
-            let path = result.paths.swap_remove(0);
+            let path = result.path;
             let sampled = timed(robot, &path, start, speed, cap, s.dt)?;
             if !clear_on_meshes(s.meshes, s.world, &sampled)? {
                 return Err(Refusal::new(
@@ -863,13 +838,13 @@ impl Planner {
         let problems: Vec<PlanProblem> = candidates
             .iter()
             .map(|goal| PlanProblem {
-                world: 0,
+                world: WorldId(0),
                 start: start.to_vec(),
                 goal: batchplan::Goal::Joints(goal.clone()),
                 start_motion: None,
                 hold: hold.clone(),
                 constraints: constraints.clone(),
-                holding: None,
+                holding: vec![],
                 tool_offsets: vec![],
             })
             .collect();
@@ -907,12 +882,12 @@ impl Planner {
                     time_budget: Some(given),
                     ..search.planning
                 };
-                options.rrt.clearance *= widen;
-                options.shortcut.clearance *= widen;
+                options.clearance *= widen;
                 let result = batchplan::plan(s.device, s.worlds, batch, &options).map_err(crash)?;
                 let mut solved: Vec<(f32, &[f32])> = result
-                    .solved()
-                    .map(|s| (best_length(&result, s.index), s.solution))
+                    .iter()
+                    .filter_map(Result::ok)
+                    .map(|planned| (planned.length, planned.path))
                     .collect();
                 found |= !solved.is_empty();
                 solved.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -993,9 +968,9 @@ impl Planner {
             return Ok(None);
         }
         Ok(Some(HandSpeed {
-            hand: self.hand(link)?,
-            linear: speed as f32,
-            angular: f32::INFINITY,
+            hand: Hand(self.hand(link)?),
+            linear: Some(speed as f32),
+            angular: None,
             near: None,
             tool_offset: None,
         }))
@@ -1035,7 +1010,7 @@ impl Planner {
         let mut states: Vec<&JointState> = current.into_iter().collect();
         states.extend([&scene.robot_state.joint_state, &given.joint_state]);
         let mut q = state::configuration(&self.robot, &states).map_err(invalid)?;
-        state::clamp(&self.robot, &mut q, LIMIT_TOLERANCE).map_err(invalid)?;
+        state::clamp(&self.robot, &mut q).map_err(invalid)?;
         Ok(q)
     }
 
@@ -1142,10 +1117,14 @@ impl Planner {
             },
             ..settings.search.cartesian
         };
-        let path = ToolPath::new(0, start.clone(), hand, waypoints);
+        let path = ToolPath::new(start.clone(), Hand(hand), waypoints);
         let world = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(&[world]).map_err(crash)?;
-        let result = batchplan::follow(device, &worlds, &[path], &options).map_err(crash)?;
+        let followed = batchplan::follow(device, &worlds, &[path], &options).map_err(crash)?;
+        let result = followed
+            .into_iter()
+            .next()
+            .expect("one path has one answer");
         let speed = factor(request.max_velocity_scaling_factor)
             .min(factor(request.max_acceleration_scaling_factor).sqrt());
         let cap = self.cap(
@@ -1154,7 +1133,7 @@ impl Planner {
         )?;
         let sampled = timed(
             robot,
-            &result.paths[0],
+            &result.path,
             &start,
             speed,
             cap,
@@ -1167,7 +1146,7 @@ impl Planner {
         Ok((
             start_state,
             trajectory::robot_trajectory(std::slice::from_ref(&sampled), robot, &group),
-            f64::from(result.fraction[0]),
+            f64::from(result.fraction),
         ))
     }
 
@@ -1200,18 +1179,18 @@ impl Planner {
             .map(|h| (h == hand).then_some(target))
             .collect();
         let problem = IkProblem {
-            world: 0,
+            world: WorldId(0),
             targets,
             seed: Some(seed.clone()),
             hold: outside(&self.robot, &group),
-            holding: None,
+            holding: vec![],
             tool_offsets: vec![],
         };
         let result =
             solve_ik(&self.device, &worlds, &[problem], &settings.search.ik).map_err(crash)?;
         result
-            .nearest(0, &seed)
-            .map(<[f32]>::to_vec)
+            .at(0)
+            .map(|solutions| solutions.nearest(&seed).to_vec())
             .ok_or_else(|| Refusal::new(Code::NO_IK_SOLUTION, "no collision-free IK solution"))
     }
 }
@@ -1246,18 +1225,25 @@ fn candidates(
     for goal in goals {
         if let Goal::Joints(q) = goal {
             let mut q = q.clone();
-            state::clamp(robot, &mut q, LIMIT_TOLERANCE)
+            state::clamp(robot, &mut q)
                 .map_err(|m| Refusal::new(Code::INVALID_GOAL_CONSTRAINTS, m))?;
             joint_goals.push(q);
         }
     }
     if !joint_goals.is_empty() {
-        let clear = clearances(device, worlds, &joint_goals.concat())?;
+        let clear = device
+            .clearance(
+                worlds,
+                &vec![WorldId(0); joint_goals.len()],
+                &joint_goals.concat(),
+                &[],
+            )
+            .map_err(crash)?;
         out.extend(
             joint_goals
                 .into_iter()
                 .zip(clear)
-                .filter(|(_, [w, s])| *w >= 0.0 && *s >= 0.0)
+                .filter(|(_, c)| c.world >= 0.0 && c.self_collision >= 0.0)
                 .map(|(q, _)| q),
         );
     }
@@ -1286,7 +1272,7 @@ fn candidates(
         let problems: Vec<IkProblem> = poses
             .iter()
             .map(|placed| IkProblem {
-                world: 0,
+                world: WorldId(0),
                 targets: (0..robot.hands())
                     .map(|h| {
                         placed
@@ -1297,15 +1283,16 @@ fn candidates(
                     .collect(),
                 seed: Some(start.to_vec()),
                 hold: hold.clone(),
-                holding: None,
+                holding: vec![],
                 tool_offsets: vec![],
             })
             .collect();
         let ik = solve_ik(device, worlds, &problems, &options).map_err(crash)?;
         for p in 0..problems.len() {
-            let mut solutions: Vec<&[f32]> = (p * ik.seeds..(p + 1) * ik.seeds)
-                .filter(|&i| ik.success[i])
-                .map(|i| ik.solution(i))
+            let mut solutions: Vec<&[f32]> = ik
+                .seeds(p)
+                .filter(|seed| seed.success)
+                .map(|seed| seed.q)
                 .collect();
             solutions.sort_by(|a, b| distance(a, start).total_cmp(&distance(b, start)));
             let mut kept: Vec<&[f32]> = vec![];
@@ -1351,7 +1338,7 @@ fn breach(
 /// Refuses a straight move whose hand moves joints `group` does not plan.
 fn moves_within(robot: &Robot, hand: usize, group: &[usize]) -> Result<(), Refusal> {
     match robot
-        .hand_joints(hand)
+        .hand_joints(Hand(hand))
         .into_iter()
         .find(|j| !group.contains(j))
     {
@@ -1363,16 +1350,6 @@ fn moves_within(robot: &Robot, hand: usize, group: &[usize]) -> Result<(), Refus
             ),
         )),
         None => Ok(()),
-    }
-}
-
-/// Why a straight line stops short, in words.
-fn stop(why: &ToolPathStop) -> &'static str {
-    match why {
-        ToolPathStop::Unreachable { .. } => "the next pose is out of reach",
-        ToolPathStop::Collision { .. } => "going on would collide",
-        ToolPathStop::Jump { .. } => "the arm would have to jump between configurations",
-        _ => "it cannot go on",
     }
 }
 
@@ -1398,63 +1375,38 @@ fn timed(
             accelerations: zeros,
         });
     }
-    let Some(cap) = cap else {
-        return Trajectory::try_new(robot, path, speed)
-            .and_then(|t| t.sample(1.0 / dt))
-            .map_err(crash);
+    let timing = Timing {
+        speed_scale: speed,
+        hand_speeds: cap.into_iter().collect(),
+        ..Timing::default()
     };
-    // Timed at full speed with the cap raised by 1 / speed, then slowed by speed: the joints keep
-    // within their limits scaled by speed (accelerations by its square), and the hand under the cap.
-    let raised = HandSpeed {
-        linear: cap.linear / speed,
-        ..cap
-    };
-    let mut sampled = Trajectory::with_hand_speed(robot, path, &[raised])
-        .and_then(|t| t.sample(1.0 / (speed * dt)))
-        .map_err(crash)?;
-    sampled.dt = dt;
-    sampled.duration /= speed;
-    sampled.velocities.iter_mut().for_each(|v| *v *= speed);
-    sampled
-        .accelerations
-        .iter_mut()
-        .for_each(|a| *a *= speed * speed);
-    Ok(sampled)
+    Trajectory::time(robot, path, &timing)
+        .and_then(|t| t.sample(1.0 / dt))
+        .map_err(crash)
 }
 
 /// A contact in words, naming the scene object an obstacle of `world` comes from.
 fn described(contact: &Contact, world: &World) -> String {
     match contact {
         Contact::World {
-            link,
-            obstacle,
+            part,
+            against,
             distance,
-            ..
-        } => format!(
-            "{link} is {:.1} mm into '{}'",
-            -distance * 1e3,
-            world.names[*obstacle]
-        ),
+        } => {
+            // A scene's world holds its objects alone: nothing a task sets down.
+            let object = match *against {
+                WorldPart::Obstacle(obstacle) => world[obstacle].name.clone().unwrap_or_default(),
+                WorldPart::Object { .. } | WorldPart::Rider(_) | WorldPart::OntoRider(_) => {
+                    against.to_string()
+                }
+            };
+            format!("{part} is {:.1} mm into '{object}'", -distance * 1e3)
+        }
         Contact::SelfCollision {
-            links: [a, b],
+            parts: [a, b],
             distance,
-            ..
         } => format!("{a} and {b} overlap by {:.1} mm", -distance * 1e3),
-        other => format!("{other:?}"),
     }
-}
-
-/// `[world, self]` sphere clearances of each configuration in `q` (`[n, dof]`).
-fn clearances(device: &Device, worlds: &Worlds, q: &[f32]) -> Result<Vec<[f32; 2]>, Refusal> {
-    let n = q.len() / device.robot().dof();
-    let e = device
-        .evaluate(worlds, &vec![0; n], q, &CollisionWeights::NONE)
-        .map_err(crash)?;
-    Ok(e.world_clearance
-        .into_iter()
-        .zip(e.self_clearance)
-        .map(|(w, s)| [w, s])
-        .collect())
 }
 
 /// Whether every waypoint clears the scene and the robot itself on the robot's meshes, as
@@ -1468,20 +1420,13 @@ fn clear_on_meshes(
     let clear = meshes
         .clearance(
             std::slice::from_ref(world),
-            &vec![0; samples],
+            &vec![WorldId(0); samples],
             &sampled.positions,
         )
         .map_err(crash)?;
     Ok(clear
         .iter()
         .all(|c| c.world > 0.0 && c.self_collision > 0.0))
-}
-
-fn best_length(result: &PlanResult, problem: usize) -> f32 {
-    (problem * result.seeds..(problem + 1) * result.seeds)
-        .filter(|&i| result.valid[i])
-        .map(|i| result.length[i])
-        .fold(f32::INFINITY, f32::min)
 }
 
 /// MoveIt's scaling factors: in (0, 1], with anything else meaning full speed.
@@ -1502,7 +1447,7 @@ fn placed(robot: &Robot) -> impl Fn(&scene::WorldLink) -> Vec<Obstacle> + '_ {
     let rest = vec![0.0; robot.dof()];
     move |link| {
         let base = robot.link_pose(&rest, &link.name).unwrap_or(Pose::IDENTITY);
-        let place = |o: &Obstacle| o.placed(base.mul_pose(o.pose()));
+        let place = |o: &Obstacle| o.placed(base.mul_pose(o.pose));
         link.obstacles.iter().map(place).collect()
     }
 }
