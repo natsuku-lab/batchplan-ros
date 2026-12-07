@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use batchplan::Pose;
 use batchplan::glam::{Quat, Vec3};
+use batchplan::{Hand, Pose};
 use batchplan_ros::{Planner, PlannerOptions};
 use ros_env::geometry_msgs::msg as geometry;
 use ros_env::moveit_msgs::msg::{
@@ -157,7 +157,10 @@ fn two_hands_carry_a_tray_level_with_the_base() {
     let robot = TIAGO.robot();
     let current = start();
     let start: Vec<f32> = current.position.iter().map(|&v| v as f32).collect();
-    let (left, right) = (robot.ee_pose(&start, 0), robot.ee_pose(&start, 1));
+    let (left, right) = (
+        robot.ee_pose(&start, Hand(0)),
+        robot.ee_pose(&start, Hand(1)),
+    );
     let place = left.inverse().mul_pose(right);
     let moved = |hand: Pose| Pose::new(hand.position + Vec3::new(1.0, 0.4, 0.15), hand.rotation);
     let mut goal = Constraints::default();
@@ -189,7 +192,7 @@ fn two_hands_carry_a_tray_level_with_the_base() {
         let (mut away, mut turned, mut tilted, mut drove) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for k in 0..points {
             let q = at(&answer.trajectory, k, &start);
-            let (l, r) = (robot.ee_pose(&q, 0), robot.ee_pose(&q, 1));
+            let (l, r) = (robot.ee_pose(&q, Hand(0)), robot.ee_pose(&q, Hand(1)));
             let now = l.inverse().mul_pose(r);
             away = away.max((now.position - place.position).abs().max_element());
             turned = turned.max(now.rotation.angle_between(place.rotation));
@@ -305,7 +308,7 @@ fn a_constrained_goal_out_of_reach_leaves_time_for_the_next() {
     let request = MotionPlanRequest {
         group_name: "base_arms".into(),
         goal_constraints: vec![joints(&REACHED), joints(&OTHER_BRANCH)],
-        path_constraints: carrying(robot.ee_pose(&q, 0), robot.ee_pose(&q, 1)),
+        path_constraints: carrying(robot.ee_pose(&q, Hand(0)), robot.ee_pose(&q, Hand(1))),
         allowed_planning_time: 8.0,
         ..Default::default()
     };

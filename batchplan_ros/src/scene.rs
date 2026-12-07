@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::hash::Hasher;
-use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use batchplan::glam::{Quat, Vec3};
 use batchplan::{
-    AttachedObject, Obstacle, Pose, Robot, SdfGrid, SdfOptions, SphereOptions, Touch, World,
+    AttachedObject, Obstacle, ObstacleId, Pose, Robot, SdfGrid, SdfOptions, Shape, SphereOptions,
+    Touch, World,
 };
 use ros_env::geometry_msgs::msg as geometry;
 use ros_env::moveit_msgs::msg::{
@@ -201,8 +201,7 @@ pub fn world(
     robot: &Robot,
     links: &[WorldLink],
 ) -> Result<World, Refusal> {
-    let mut obstacles = vec![];
-    let mut names = vec![];
+    let mut world = World::default();
     let mut objects = vec![];
     // The links' obstacles come first, so `touching` is theirs by index.
     let touching: Vec<&[String]> = links
@@ -211,14 +210,10 @@ pub fn world(
         .collect();
     for link in links {
         let base = frames.pose_of(&link.name)?;
-        let first = obstacles.len();
-        obstacles.extend(
-            link.obstacles
-                .iter()
-                .map(|o| o.placed(base.mul_pose(o.pose()))),
-        );
-        names.resize(obstacles.len(), link.name.clone());
-        objects.push((link.name.as_str(), first..obstacles.len()));
+        let placed = (link.obstacles.iter())
+            .map(|o| o.placed(base.mul_pose(o.pose)).named(link.name.as_str()));
+        let ids: Vec<ObstacleId> = placed.map(|o| world.add(o)).collect();
+        objects.push((link.name.as_str(), ids));
     }
     for object in &scene.world.collision_objects {
         if links.iter().any(|l| l.name == object.id) {
@@ -234,16 +229,15 @@ pub fn world(
             continue;
         }
         let base = frames.pose_of(&object.header.frame_id)?;
-        let first = obstacles.len();
-        obstacles.extend(shapes(object, base, Some(grids))?);
-        names.resize(obstacles.len(), object.id.clone());
-        objects.push((object.id.as_str(), first..obstacles.len()));
+        let shapes = shapes(object, base, Some(grids))?.into_iter();
+        let ids: Vec<ObstacleId> =
+            (shapes.map(|o| world.add(o.named(object.id.as_str())))).collect();
+        objects.push((object.id.as_str(), ids));
     }
-    Ok(World {
-        touch: touches(&scene.allowed_collision_matrix, &objects, robot, &touching),
-        names,
-        ..World::new(obstacles)
-    })
+    for (obstacle, touch) in touches(&scene.allowed_collision_matrix, &objects, robot, &touching) {
+        world[obstacle].touch.push(touch);
+    }
+    Ok(world)
 }
 
 /// The contacts an allowed collision matrix allows between `robot`'s links (held objects
@@ -252,10 +246,10 @@ pub fn world(
 /// both allow it where both have one. Pairs of the robot's own links are the SRDF's to disable.
 fn touches(
     acm: &AllowedCollisionMatrix,
-    objects: &[(&str, Range<usize>)],
+    objects: &[(&str, Vec<ObstacleId>)],
     robot: &Robot,
     touching: &[&[String]],
-) -> Vec<Touch> {
+) -> Vec<(ObstacleId, Touch)> {
     let index = |names: &[String], name: &str| names.iter().position(|n| n == name);
     let entry = |a: &str, b: &str| {
         let (i, j) = (index(&acm.entry_names, a)?, index(&acm.entry_names, b)?);
@@ -281,16 +275,16 @@ fn touches(
         .map(String::as_str)
         .collect();
     let mut out = vec![];
-    for (id, range) in objects {
-        for obstacle in range.clone() {
+    for (id, obstacles) in objects {
+        for &obstacle in obstacles {
             // Where the matrix says nothing, a link may touch what it always touches.
-            let resting = touching.get(obstacle).copied().unwrap_or_default();
+            let resting = touching.get(obstacle.0).copied().unwrap_or_default();
             let may = |link: &&str| {
                 allowed(link, id).unwrap_or_else(|| resting.iter().any(|l| l == link))
             };
             let touching: Vec<&str> = links.iter().copied().filter(may).collect();
             if !touching.is_empty() {
-                out.push(Touch::new(obstacle, touching));
+                out.push((obstacle, Touch::new(touching)));
             }
         }
     }
@@ -347,11 +341,8 @@ fn shapes(
     for (mesh, at) in object.meshes.iter().zip(&object.mesh_poses) {
         let grids = grids.ok_or_else(|| refuse("attached meshes are not supported"))?;
         let at = origin.mul_pose(pose(at));
-        out.push(Obstacle::Sdf {
-            grid: grids.grid(&object.id, mesh)?,
-            center: at.position,
-            rotation: at.rotation,
-        });
+        let grid = grids.grid(&object.id, mesh)?;
+        out.push(Obstacle::new(Shape::Sdf { grid }, at));
     }
     Ok(out)
 }
@@ -368,35 +359,28 @@ fn primitive(shape: &SolidPrimitive, at: Pose) -> Result<Obstacle, String> {
             ))
         }
     };
-    let (center, rotation) = (at.position, at.rotation);
-    Ok(match shape.type_ {
+    let shape = match shape.type_ {
         SolidPrimitive::BOX => {
             need(3)?;
-            Obstacle::Cuboid {
-                center,
+            Shape::Cuboid {
                 half_extents: Vec3::new(d[0], d[1], d[2]) * 0.5,
-                rotation,
             }
         }
         SolidPrimitive::SPHERE => {
             need(1)?;
-            Obstacle::Sphere {
-                center,
-                radius: d[0],
-            }
+            Shape::Sphere { radius: d[0] }
         }
         // A cone is checked as the cylinder around it, erring toward collision.
         SolidPrimitive::CYLINDER | SolidPrimitive::CONE => {
             need(2)?;
-            Obstacle::Cylinder {
-                center,
-                rotation,
+            Shape::Cylinder {
                 radius: d[1],
                 half_height: d[0] * 0.5,
             }
         }
         other => return Err(format!("primitive type {other} is not supported")),
-    })
+    };
+    Ok(Obstacle::new(shape, at))
 }
 
 /// FNV-1a, a hash that stays the same across runs and Rust versions.

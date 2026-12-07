@@ -3,116 +3,30 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use batchplan::{IkOptions, JoinOptions, PlanOptions, ToolPathOptions};
+use batchplan::{IkOptions, PlanOptions, ToolPathOptions};
 
 macro_rules! search_fields {
-    ($float:ident, $integer:ident, $boolean:ident, $options:ident) => {
+    ($float:ident, $integer:ident, $options:ident) => {
         $float!("default_planning_time", $options.default_planning_time);
         $integer!("solutions_per_pose", $options.solutions_per_pose);
         $float!("solution_distance", $options.solution_distance);
         $integer!("ik.seeds", $options.ik.seeds);
         $integer!("ik.iterations", $options.ik.iterations);
         $integer!("ik.rng_seed", $options.ik.rng_seed);
-        $float!("ik.damping", $options.ik.damping);
-        $float!("ik.rotation_weight", $options.ik.rotation_weight);
         $float!("ik.max_step", $options.ik.max_step);
-        $float!("ik.collision_step", $options.ik.collision_step);
         $float!("ik.position_tolerance", $options.ik.position_tolerance);
         $float!("ik.rotation_tolerance", $options.ik.rotation_tolerance);
-        $float!("ik.collision.world", $options.ik.collision.world);
-        $float!(
-            "ik.collision.self_collision",
-            $options.ik.collision.self_collision
-        );
-        $float!("ik.collision.margin", $options.ik.collision.margin);
-        $float!(
-            "ik.collision.self_margin",
-            $options.ik.collision.self_margin
-        );
         $integer!("planning.seeds", $options.planning.seeds);
         $integer!("planning.control_points", $options.planning.control_points);
-        $integer!(
-            "planning.samples_per_span",
-            $options.planning.samples_per_span
-        );
-        $integer!("planning.iterations", $options.planning.iterations);
-        $integer!("planning.history", $options.planning.history);
-        $integer!(
-            "planning.validate_substeps",
-            $options.planning.validate_substeps
-        );
+        $integer!("planning.max_samples", $options.planning.max_samples);
         $integer!("planning.rng_seed", $options.planning.rng_seed);
-        $float!("planning.initial_step", $options.planning.initial_step);
-        $float!(
-            "planning.acceleration_weight",
-            $options.planning.acceleration_weight
-        );
-        $float!(
-            "planning.velocity_weight",
-            $options.planning.velocity_weight
-        );
-        $float!(
-            "planning.collision.world",
-            $options.planning.collision.world
-        );
-        $float!(
-            "planning.collision.self_collision",
-            $options.planning.collision.self_collision
-        );
-        $float!(
-            "planning.collision.margin",
-            $options.planning.collision.margin
-        );
-        $float!(
-            "planning.collision.self_margin",
-            $options.planning.collision.self_margin
-        );
-        $float!("planning.rrt.range", $options.planning.rrt.range);
-        $float!("planning.rrt.resolution", $options.planning.rrt.resolution);
-        $integer!(
-            "planning.rrt.max_iterations",
-            $options.planning.rrt.max_iterations
-        );
-        $integer!("planning.rrt.rng_seed", $options.planning.rrt.rng_seed);
-        $float!("planning.rrt.clearance", $options.planning.rrt.clearance);
-        $float!(
-            "planning.rrt.clearance_ramp",
-            $options.planning.rrt.clearance_ramp
-        );
-        $float!(
-            "planning.shortcut.resolution",
-            $options.planning.shortcut.resolution
-        );
-        $integer!(
-            "planning.shortcut.passes",
-            $options.planning.shortcut.passes
-        );
-        $float!(
-            "planning.shortcut.min_change",
-            $options.planning.shortcut.min_change
-        );
-        $float!(
-            "planning.shortcut.clearance",
-            $options.planning.shortcut.clearance
-        );
-        $float!(
-            "planning.shortcut.clearance_ramp",
-            $options.planning.shortcut.clearance_ramp
-        );
-        $boolean!(
-            "planning.shortcut.straighten",
-            $options.planning.shortcut.straighten
-        );
+        $float!("planning.clearance", $options.planning.clearance);
         $float!("cartesian.step", $options.cartesian.step);
-        $float!("cartesian.rotation_step", $options.cartesian.rotation_step);
         $float!("cartesian.precision", $options.cartesian.precision);
         $float!(
             "cartesian.rotation_precision",
             $options.cartesian.rotation_precision
         );
-        $float!("cartesian.resolution", $options.cartesian.resolution);
-        $integer!("cartesian.iterations", $options.cartesian.iterations);
-        $float!("join.resolution", $options.join.resolution);
     };
 }
 
@@ -132,8 +46,6 @@ pub enum Kind {
     Float,
     /// An `integer`.
     Integer,
-    /// A `bool`.
-    Boolean,
 }
 
 impl PlannerSettings {
@@ -151,12 +63,7 @@ impl PlannerSettings {
                 kinds.push(($name, Kind::Integer));
             };
         }
-        macro_rules! boolean {
-            ($name:literal, $value:expr) => {
-                kinds.push(($name, Kind::Boolean));
-            };
-        }
-        search_fields!(float, integer, boolean, options);
+        search_fields!(float, integer, options);
         float!("trajectory_dt", trajectory_dt);
         kinds
     }
@@ -171,7 +78,7 @@ impl PlannerSettings {
                 values.insert($name.into(), $value.to_string());
             };
         }
-        search_fields!(field, field, field, options);
+        search_fields!(field, field, options);
         field!("trajectory_dt", self.trajectory_dt);
         values
     }
@@ -191,7 +98,7 @@ impl PlannerSettings {
                 }
             };
         }
-        search_fields!(field, field, field, options);
+        search_fields!(field, field, options);
         field!("trajectory_dt", result.trajectory_dt);
         ensure!(
             remaining.is_empty(),
@@ -201,8 +108,7 @@ impl PlannerSettings {
         Ok(result)
     }
 
-    /// Refuses values of the node's own settings that it cannot plan with. batchplan's options
-    /// are batchplan's to check.
+    /// Checks the node's settings and each solver's options before accepting an update.
     pub(crate) fn check(&self) -> Result<()> {
         let search = &self.search;
         ensure!(
@@ -222,6 +128,9 @@ impl PlannerSettings {
                 && std::time::Duration::try_from_secs_f64(search.default_planning_time).is_ok(),
             "default_planning_time must be positive and representable as a duration"
         );
+        search.ik.check()?;
+        search.planning.check()?;
+        search.cartesian.check()?;
         Ok(())
     }
 }
@@ -235,8 +144,6 @@ pub struct SearchOptions {
     pub planning: PlanOptions,
     /// Straight-line and Cartesian waypoint tracking.
     pub cartesian: ToolPathOptions,
-    /// Motion-sequence blend collision checks.
-    pub join: JoinOptions,
     /// Maximum distinct IK configurations planned toward per pose goal.
     pub solutions_per_pose: usize,
     /// Minimum joint-space distance between retained IK configurations.
@@ -251,7 +158,6 @@ impl Default for SearchOptions {
             ik: IkOptions::default(),
             planning: PlanOptions::default(),
             cartesian: ToolPathOptions::default(),
-            join: JoinOptions::default(),
             solutions_per_pose: 4,
             solution_distance: 0.05,
             default_planning_time: 5.0,
@@ -267,7 +173,6 @@ impl SearchOptions {
         let offset = attempt.wrapping_mul(104_729);
         options.ik.rng_seed = options.ik.rng_seed.wrapping_add(offset);
         options.planning.rng_seed = options.planning.rng_seed.wrapping_add(offset);
-        options.planning.rrt.rng_seed = options.planning.rrt.rng_seed.wrapping_add(offset);
         options
     }
 }
@@ -290,7 +195,7 @@ mod tests {
         for (key, value) in [
             ("ik.seeds", "-1"),
             ("ik.seeds", "many"),
-            ("planning.shortcut.straighten", "1"),
+            ("planning.max_samples", "1.5"),
             ("unknown", "1"),
         ] {
             let update = BTreeMap::from([
@@ -301,12 +206,12 @@ mod tests {
         }
         let changed = settings
             .with_parameters(&BTreeMap::from([
-                ("planning.collision.margin".into(), "0.03".into()),
-                ("planning.shortcut.straighten".into(), "false".into()),
+                ("planning.clearance".into(), "0.03".into()),
+                ("planning.max_samples".into(), "500".into()),
             ]))
             .unwrap();
-        assert_eq!(changed.search.planning.collision.margin, 0.03);
-        assert!(!changed.search.planning.shortcut.straighten);
+        assert_eq!(changed.search.planning.clearance, 0.03);
+        assert_eq!(changed.search.planning.max_samples, 500);
     }
 
     #[test]
@@ -336,10 +241,8 @@ mod tests {
         let first = options.for_attempt(0);
         assert_eq!(first.ik.rng_seed, options.ik.rng_seed);
         assert_eq!(first.planning.rng_seed, options.planning.rng_seed);
-        assert_eq!(first.planning.rrt.rng_seed, options.planning.rrt.rng_seed);
         let second = options.for_attempt(1);
         assert_ne!(second.ik.rng_seed, options.ik.rng_seed);
         assert_ne!(second.planning.rng_seed, options.planning.rng_seed);
-        assert_ne!(second.planning.rrt.rng_seed, options.planning.rrt.rng_seed);
     }
 }

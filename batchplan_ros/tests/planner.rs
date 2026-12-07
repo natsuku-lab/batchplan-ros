@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use batchplan::glam::{Quat, Vec3};
-use batchplan::{MeshModel, Obstacle, Pose, World};
+use batchplan::{Hand, MeshModel, Obstacle, Pose, Shape, World, WorldId};
 use batchplan_ros::{Answer, Planner, PlannerOptions};
 use ros_env::geometry_msgs::msg as geometry;
 use ros_env::moveit_msgs::msg::{
@@ -58,6 +58,100 @@ fn options() -> PlannerOptions {
 
 fn panda(srdf: &str) -> Planner {
     Planner::try_new(&panda_urdf(), Some(srdf), &options()).unwrap()
+}
+
+#[test]
+fn widening_joint_limits_refits_cached_collision_pairs() {
+    let urdf = r#"<robot name="slide">
+      <link name="base"/>
+      <link name="wall"><collision><geometry><sphere radius="0.02"/></geometry></collision></link>
+      <link name="tip"><collision><geometry><sphere radius="0.02"/></geometry></collision></link>
+      <joint name="fixture" type="fixed"><parent link="base"/><child link="wall"/>
+        <origin xyz="0.2 0 0"/></joint>
+      <joint name="slide" type="prismatic"><parent link="base"/><child link="tip"/>
+        <axis xyz="1 0 0"/><limit lower="0" upper="0.2" velocity="1" effort="1"/></joint>
+    </robot>"#;
+    let dir = std::env::temp_dir().join(format!("batchplan-ros-slide-{}", std::process::id()));
+    let mut options = PlannerOptions {
+        ee_links: vec!["tip".into()],
+        cache_dir: Some(dir.clone()),
+        ..Default::default()
+    };
+    options.joint_limits.insert(
+        "slide".into(),
+        batchplan::JointLimits {
+            position: Some([0.0, 0.05]),
+            ..Default::default()
+        },
+    );
+    let ignores_pair = |options: &PlannerOptions| {
+        let planner = Planner::try_new(urdf, None, options).unwrap();
+        planner.robot().collision_model().ignores("wall", "tip")
+    };
+    assert!(ignores_pair(&options));
+    options.joint_limits.clear();
+    let reaches_wall = !ignores_pair(&options);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(reaches_wall, "the wider stroke can reach the wall");
+}
+
+#[test]
+fn replacing_a_collision_mesh_refits_the_robot() {
+    let dir = std::env::temp_dir().join(format!("batchplan-ros-mesh-cache-{}", std::process::id()));
+    let package = dir.join("fixture");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.xml"),
+        "<package><name>fixture</name></package>",
+    )
+    .unwrap();
+    let mesh = package.join("tip.obj");
+    let urdf = r#"<robot name="slide"><link name="base"/><link name="tip">
+      <collision><geometry><mesh filename="package://fixture/tip.obj"/></geometry></collision></link>
+      <joint name="slide" type="prismatic"><parent link="base"/><child link="tip"/>
+        <axis xyz="1 0 0"/><limit lower="0" upper="1" velocity="1" effort="1"/></joint></robot>"#;
+    let mut options = PlannerOptions {
+        ee_links: vec!["tip".into()],
+        package_dirs: vec![package],
+        cache_dir: Some(dir.join("cache")),
+        ..Default::default()
+    };
+    let write_mesh = |x: u8| {
+        let tetrahedron = format!(
+            "v {x} 0 0\nv {x}.1 0 0\nv {x} 0.1 0\nv {x} 0 0.1\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n"
+        );
+        std::fs::write(&mesh, tetrahedron).unwrap();
+    };
+    let fit = |options: &PlannerOptions| {
+        let planner = Planner::try_new(urdf, None, options).unwrap();
+        planner.robot().collision_model().spheres["tip"].clone()
+    };
+    write_mesh(0);
+    let original = fit(&options);
+    let overlay = dir.join("overlay");
+    let overlay_package = overlay.join("fixture");
+    std::fs::create_dir_all(&overlay_package).unwrap();
+    std::fs::copy(
+        dir.join("fixture/package.xml"),
+        overlay_package.join("package.xml"),
+    )
+    .unwrap();
+    std::fs::copy(&mesh, overlay_package.join("tip.obj")).unwrap();
+
+    write_mesh(1);
+    let replaced = fit(&options);
+    options.package_dirs.insert(0, overlay);
+    let overlaid = fit(&options);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        overlaid, original,
+        "the first overlay supplies the original mesh"
+    );
+    assert!(!original.is_empty() && original.iter().all(|s| s[0] < 0.2));
+    assert!(
+        !replaced.is_empty() && replaced.iter().all(|s| s[0] > 0.9),
+        "the fitted spheres must follow the replacement mesh"
+    );
 }
 
 /// The wall of `obstacles_in_the_scene_are_avoided`: in front of the robot, between two reaches.
@@ -252,7 +346,7 @@ fn hand_path(trajectory: &RobotTrajectory, arm: &[f64]) -> Vec<(f64, Vec3)> {
     (0..points.len())
         .map(|k| {
             let q = joints_at(trajectory, k, &rest);
-            let at = PLANNER.robot().ee_pose(&q, 0).position;
+            let at = PLANNER.robot().ee_pose(&q, Hand(0)).position;
             (seconds(&points[k].time_from_start), at)
         })
         .collect()
@@ -404,7 +498,7 @@ fn groups_resolve_through_the_srdf() {
 #[test]
 fn pose_goals_end_at_the_pose() {
     let target_q = full(&[0.4, -0.2, 0.1, -2.0, 0.2, 1.8, 0.3]);
-    let target = PLANNER.robot().ee_pose(&target_q, 0);
+    let target = PLANNER.robot().ee_pose(&target_q, Hand(0));
     for frame in ["world", "panda_link0", ""] {
         let answer = plan(
             &request("panda_arm", vec![pose_goal("panda_link8", frame, target)]),
@@ -415,7 +509,7 @@ fn pose_goals_end_at_the_pose() {
         let last = answer.trajectory.joint_trajectory.points.len() - 1;
         let reached = PLANNER
             .robot()
-            .ee_pose(&waypoint(&answer, last, &full(&READY)), 0);
+            .ee_pose(&waypoint(&answer, last, &full(&READY)), Hand(0));
         assert!(
             (reached.position - target.position).length() < 2e-3,
             "{frame}: {:?}",
@@ -434,7 +528,7 @@ fn pose_goals_end_at_the_pose() {
     let last = answer.trajectory.joint_trajectory.points.len() - 1;
     let reached = PLANNER
         .robot()
-        .ee_pose(&waypoint(&answer, last, &full(&READY)), 0);
+        .ee_pose(&waypoint(&answer, last, &full(&READY)), Hand(0));
     let point = reached.position + reached.rotation * Vec3::new(0.0, 0.0, 0.1);
     assert!((point - target.position).length() < 2e-3, "{point:?}");
 }
@@ -464,14 +558,13 @@ fn obstacles_in_the_scene_are_avoided() {
     let wall = cuboid("wall", "world", [0.55, 0.0, 0.3], [0.1, 0.3, 0.6]);
     let robot = PLANNER.robot();
     let meshes = MeshModel::try_new(robot).unwrap();
-    let world = World::new(vec![Obstacle::Cuboid {
-        center: Vec3::new(0.55, 0.0, 0.3),
-        half_extents: Vec3::new(0.05, 0.15, 0.3),
-        rotation: Quat::IDENTITY,
-    }]);
+    let world = World::new(vec![Obstacle::cuboid(
+        Vec3::new(0.55, 0.0, 0.3),
+        Vec3::new(0.05, 0.15, 0.3),
+    )]);
     let clear = |q: &[f32]| {
         meshes
-            .clearance(std::slice::from_ref(&world), &[0], q)
+            .clearance(std::slice::from_ref(&world), &[WorldId(0)], q)
             .unwrap()[0]
             .world
     };
@@ -901,7 +994,7 @@ fn refusals_carry_moveit_codes() {
 fn ik_finds_a_configuration_at_the_pose() {
     let target = PLANNER
         .robot()
-        .ee_pose(&full(&[0.4, -0.2, 0.1, -2.0, 0.2, 1.8, 0.3]), 0);
+        .ee_pose(&full(&[0.4, -0.2, 0.1, -2.0, 0.2, 1.8, 0.3]), Hand(0));
     let mut ik = PositionIKRequest {
         group_name: "panda_arm".into(),
         ik_link_name: "panda_link8".into(),
@@ -917,8 +1010,17 @@ fn ik_finds_a_configuration_at_the_pose() {
         .iter()
         .map(|&v| v as f32)
         .collect();
-    let reached = PLANNER.robot().ee_pose(&q, 0);
+    let reached = PLANNER.robot().ee_pose(&q, Hand(0));
     assert!((reached.position - target.position).length() < 2e-3);
+
+    for value in [3.5, f64::NAN] {
+        let mut seed = READY;
+        seed[0] = value;
+        let (solution, error) = PLANNER.ik(&ik, Some(&current(&seed)));
+        assert_eq!(error.val, Code::INVALID_ROBOT_STATE, "{}", error.message);
+        assert!(error.message.contains("panda_joint1"));
+        assert!(solution.joint_state.position.is_empty());
+    }
 
     ik.ik_link_name = "panda_link3".into();
     assert_eq!(
@@ -940,7 +1042,7 @@ fn ik_and_pose_goals_keep_the_joints_outside_their_group() {
     let start = [0.3, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785];
     let target = upper
         .robot()
-        .ee_pose(&full(&[0.3, -0.5, 0.2, -2.0, 0.1, 1.7, 0.6]), 0);
+        .ee_pose(&full(&[0.3, -0.5, 0.2, -2.0, 0.1, 1.7, 0.6]), Hand(0));
     let mut ik = PositionIKRequest {
         group_name: "upper_arm".into(),
         ik_link_name: "panda_link8".into(),
@@ -960,7 +1062,7 @@ fn ik_and_pose_goals_keep_the_joints_outside_their_group() {
         q[0], start[0] as f32,
         "IK moved the joint outside its group"
     );
-    assert!((upper.robot().ee_pose(&q, 0).position - target.position).length() < 2e-3);
+    assert!((upper.robot().ee_pose(&q, Hand(0)).position - target.position).length() < 2e-3);
 
     let request = request("upper_arm", vec![pose_goal("panda_link8", "world", target)]);
     let answer = upper.plan(&request, &scene(vec![]), Some(&current(&start)));
@@ -969,7 +1071,7 @@ fn ik_and_pose_goals_keep_the_joints_outside_their_group() {
     let last = answer.trajectory.joint_trajectory.points.len() - 1;
     let reached = upper
         .robot()
-        .ee_pose(&waypoint(&answer, last, &full(&start)), 0);
+        .ee_pose(&waypoint(&answer, last, &full(&start)), Hand(0));
     assert!((reached.position - target.position).length() < 2e-3);
 }
 
@@ -1033,7 +1135,7 @@ fn fixed_frame(name: &str, pose: Pose) -> geometry::TransformStamped {
 #[test]
 fn path_constraints_keep_the_hand_within_them() {
     let start = full(&READY);
-    let hand = PLANNER.robot().ee_pose(&start, 0);
+    let hand = PLANNER.robot().ee_pose(&start, Hand(0));
     let goal = Pose::new(
         hand.position + Vec3::new(0.15, 0.4, 0.0),
         Quat::from_rotation_z(1.0) * hand.rotation,
@@ -1062,7 +1164,11 @@ fn path_constraints_keep_the_hand_within_them() {
         succeeded(answer);
         let points = answer.trajectory.joint_trajectory.points.len();
         (0..points)
-            .map(|k| PLANNER.robot().ee_pose(&waypoint(answer, k, &start), 0))
+            .map(|k| {
+                PLANNER
+                    .robot()
+                    .ee_pose(&waypoint(answer, k, &start), Hand(0))
+            })
             .map(|at| {
                 let tilt = (at.rotation * Vec3::Z).angle_between(hand.rotation * Vec3::Z);
                 (tilt, (at.position.z - hand.position.z).abs())
@@ -1085,7 +1191,7 @@ fn path_constraints_keep_the_hand_within_them() {
 /// by turning the base joint, the plan ends at the nearer.
 #[test]
 fn constrained_goals_are_planned_nearest_first() {
-    let hand = PLANNER.robot().ee_pose(&full(&READY), 0);
+    let hand = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     let turned = |by: f64| {
         let mut q = READY;
         q[0] += by;
@@ -1114,7 +1220,7 @@ fn constrained_goals_are_planned_nearest_first() {
 /// radius, and the join keeps them too; items that keep different ones stop between them.
 #[test]
 fn sequences_keep_their_items_path_constraints() {
-    let hand = PLANNER.robot().ee_pose(&full(&READY), 0);
+    let hand = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     // The base joint turned, then the hand lowered pointing down (joint 6 follows joints 2 and 4).
     let across = [0.5, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785];
     let lowered = [0.5, -0.585, 0.0, -2.556, 0.0, 1.971, 0.785];
@@ -1142,7 +1248,7 @@ fn sequences_keep_their_items_path_constraints() {
         .map(|k| {
             PLANNER
                 .robot()
-                .ee_pose(&joints_at(trajectory, k, &full(&READY)), 0)
+                .ee_pose(&joints_at(trajectory, k, &full(&READY)), Hand(0))
         })
         .map(|at| (at.rotation * Vec3::Z).angle_between(hand.rotation * Vec3::Z))
         .fold(0.0f32, f32::max);
@@ -1185,7 +1291,7 @@ fn links_fixed_to_the_root_frame_path_constraints() {
     };
     let srdf = SRDF.replace(r#"child_link="panda_link0""#, r#"child_link="stand""#);
     let standing = Planner::try_new(&urdf, Some(&srdf), &options).unwrap();
-    let hand = standing.robot().ee_pose(&full(&READY), 0);
+    let hand = standing.robot().ee_pose(&full(&READY), Hand(0));
     let mut r = request("panda_arm", vec![joint_goal(&ARM, &BESIDE_READY)]);
     let in_link0 = Pose::new(Vec3::ZERO, hand.rotation);
     r.path_constraints.orientation_constraints =
@@ -1212,7 +1318,7 @@ const BESIDE_READY: [f64; 7] = [0.4, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785];
 #[test]
 fn path_constraints_it_cannot_keep_are_refused() {
     let start = full(&READY);
-    let hand = PLANNER.robot().ee_pose(&start, 0);
+    let hand = PLANNER.robot().ee_pose(&start, Hand(0));
     let goal = joint_goal(&ARM, &[0.3, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]);
     let with = |o: Vec<OrientationConstraint>, p: Vec<PositionConstraint>| {
         let mut r = request("panda_arm", vec![goal.clone()]);
@@ -1337,7 +1443,7 @@ fn joint_limits_files_give_the_limits_they_enable() {
 
 #[test]
 fn lin_moves_the_hand_in_a_straight_line() {
-    let start = PLANNER.robot().ee_pose(&full(&READY), 0);
+    let start = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     let goal = Pose::new(start.position + Vec3::new(0.1, 0.1, -0.2), start.rotation);
     let answer = plan(&lin(goal), &scene(vec![]), &READY);
     succeeded(&answer);
@@ -1497,7 +1603,7 @@ fn a_cartesian_speed_cap_slows_the_hand() {
 
 #[test]
 fn cartesian_paths_follow_the_waypoints_as_far_as_they_reach() {
-    let start = PLANNER.robot().ee_pose(&full(&READY), 0);
+    let start = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     let down = Pose::new(start.position + Vec3::new(0.0, 0.0, -0.15), start.rotation);
     let across = Pose::new(down.position + Vec3::new(0.0, 0.15, 0.0), start.rotation);
     let mut asked = GetCartesianPath_Request {
@@ -1662,7 +1768,7 @@ fn sequences_pass_their_joins_without_stopping_within_their_radii() {
     // The hand passes each waypoint within the radius.
     let path = hand_path(&joined, &SWEEP[0]);
     for waypoint in &SWEEP[1..3] {
-        let at = PLANNER.robot().ee_pose(&full(waypoint), 0).position;
+        let at = PLANNER.robot().ee_pose(&full(waypoint), Hand(0)).position;
         let nearest = path
             .iter()
             .map(|&(_, p)| p.distance(at))
@@ -1681,7 +1787,7 @@ fn sequences_pass_their_joins_without_stopping_within_their_radii() {
 fn each_item_starts_where_the_one_before_ends() {
     // To a pose, then 8 cm in along the hand's own z: a LIN goal in the hand's frame, which the
     // second item reads where the first leaves the hand.
-    let start = PLANNER.robot().ee_pose(&full(&READY), 0);
+    let start = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     let first = Pose::new(start.position + Vec3::new(0.1, -0.1, -0.1), start.rotation);
     let along = Pose::new(Vec3::new(0.0, 0.0, 0.08), Quat::IDENTITY);
     let items = |radius: f64| {
@@ -1829,11 +1935,8 @@ fn planner_settings_inherit_override_replace_and_reject_invalid_updates_atomical
         ("trajectory_dt", "0"),
         ("default_planning_time", "inf"),
         ("ik.max_step", "NaN"),
-        ("planning.history", "9"),
-        ("planning.rrt.resolution", "0"),
-        ("planning.shortcut.min_change", "0"),
+        ("planning.clearance", "-1"),
         ("cartesian.step", "0.000001"),
-        ("join.resolution", "-1"),
     ] {
         let refused = planner.set_planner_parameters(
             "panda_arm",
@@ -1869,14 +1972,11 @@ fn a_workcells_fixed_links_are_obstacles_to_plans_ik_and_cartesian_paths() {
     // The wall where the cell's URDF puts it.
     let at = CELL.robot().link_pose(&full(&start), "wall").unwrap();
     assert!((at.position - Vec3::from_array(center.map(|v| v as f32))).length() > 0.1);
-    let wall = World::new(vec![Obstacle::Cuboid {
-        center: at.position,
-        rotation: at.rotation,
-        half_extents: Vec3::from_array(size.map(|v| 0.5 * v as f32)),
-    }]);
+    let half_extents = Vec3::from_array(size.map(|v| 0.5 * v as f32));
+    let wall = World::new(vec![Obstacle::new(Shape::Cuboid { half_extents }, at)]);
     let clear = |q: &[f32]| {
         meshes
-            .clearance(std::slice::from_ref(&wall), &[0], q)
+            .clearance(std::slice::from_ref(&wall), &[WorldId(0)], q)
             .unwrap()[0]
             .world
     };
@@ -1905,7 +2005,7 @@ fn a_workcells_fixed_links_are_obstacles_to_plans_ik_and_cartesian_paths() {
     assert_eq!(refused.error_code.val, Code::INVALID_OBJECT_NAME);
 
     // IK: a pose that puts the hand in the wall has no solution, and has one without the wall.
-    let down = PLANNER.robot().ee_pose(&full(&READY), 0).rotation;
+    let down = PLANNER.robot().ee_pose(&full(&READY), Hand(0)).rotation;
     let inside = Pose::new(Vec3::new(0.55, 0.0, 0.35), down);
     let mut ik = PositionIKRequest {
         group_name: "panda_arm".into(),
@@ -1925,7 +2025,7 @@ fn a_workcells_fixed_links_are_obstacles_to_plans_ik_and_cartesian_paths() {
     assert_eq!(clear.val, Code::SUCCESS, "{}", clear.message);
 
     // A Cartesian path: a straight line through the wall stops at it.
-    let from = PLANNER.robot().ee_pose(&full(&READY), 0);
+    let from = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     let beyond = Pose::new(Vec3::new(0.7, 0.0, 0.35), from.rotation);
     let mut line = GetCartesianPath_Request {
         group_name: "panda_arm".into(),
@@ -1993,7 +2093,7 @@ fn a_groups_settings_change_its_requests_and_no_other_groups() {
         succeeded(&answer);
         spacing(&answer.trajectory)
     };
-    let target = planner.robot().ee_pose(&full(&goal), 0);
+    let target = planner.robot().ee_pose(&full(&goal), Hand(0));
     let ik = |group: &str| {
         let mut ik = PositionIKRequest {
             group_name: group.into(),
@@ -2041,23 +2141,19 @@ fn a_groups_settings_change_its_requests_and_no_other_groups() {
 #[test]
 fn planning_attempts_search_from_different_seeds() {
     let planner = panda(SRDF);
-    // A wall too wide and tall for a straight line or its bends to pass.
-    let wall = scene(vec![cuboid(
-        "wall",
-        "world",
-        [0.55, 0.0, 0.6],
-        [0.1, 1.2, 1.2],
-    )]);
-    let start = [-1.0, 0.3, 0.0, -1.8, 0.0, 2.1, 0.785];
-    let goal = [1.0, 0.3, 0.0, -1.8, 0.0, 2.1, 0.785];
+    // The ceiling limits how far the arm can lift to get around the wall.
+    let obstacles = scene(vec![
+        cuboid("wall", "world", [0.3, 0.0, 0.6], [0.1, 1.2, 1.2]),
+        cuboid("ceiling", "world", [0.0, 0.0, 1.05], [1.8, 1.8, 0.1]),
+    ]);
+    let start = [-1.45, 0.3, 0.0, -1.8, 0.0, 2.1, 0.785];
+    let goal = [1.45, 0.3, 0.0, -1.8, 0.0, 2.1, 0.785];
     let solved = |attempts: i32| {
         (0..24)
             .filter(|seed| {
-                // A tree of eight short branches gets around the wall about half the time.
                 let unlucky = update(&[
-                    ("planning.rrt.max_iterations", "8"),
-                    ("planning.rrt.range", "0.3"),
-                    ("planning.rrt.rng_seed", &seed.to_string()),
+                    ("planning.max_samples", "256"),
+                    ("planning.rng_seed", &seed.to_string()),
                 ]);
                 planner
                     .set_planner_parameters("panda_arm", "batchplan", &unlucky, true)
@@ -2066,7 +2162,7 @@ fn planning_attempts_search_from_different_seeds() {
                     num_planning_attempts: attempts,
                     ..request("panda_arm", vec![joint_goal(&ARM, &goal)])
                 };
-                let answer = planner.plan(&asked, &wall, Some(&current(&start)));
+                let answer = planner.plan(&asked, &obstacles, Some(&current(&start)));
                 answer.error_code.val == Code::SUCCESS
             })
             .count()
