@@ -89,6 +89,7 @@ impl Entry {
                 self.max_acceleration,
             )?,
             jerk: positive(self.has_jerk_limits, "max_jerk", self.max_jerk)?,
+            torque: None,
         })
     }
 }

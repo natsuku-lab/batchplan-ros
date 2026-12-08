@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
-use batchplan::{CollisionModel, Robot, RobotOptions, SphereGeometry};
+use batchplan::{CollisionModel, Robot, RobotOptions};
 use roxmltree::Document;
 
 use crate::scene::Fnv;
 
-// The 0.12 fitter applies its overhang limit after selecting spheres.
-const FIT: &str = "batchplan 0.12 fit max-overhang";
+// Bump this when a BatchPlan release changes the sphere fit.
+const FIT: &str = "batchplan 0.16 fit";
 
 pub(crate) fn load(urdf: &str, mut options: RobotOptions, dir: Option<&Path>) -> Result<Robot> {
     let Some(dir) = dir else {
@@ -50,6 +50,10 @@ fn key(urdf: &str, options: &RobotOptions, mesh_fingerprint: Option<u64>) -> u64
     hash.write(urdf.as_bytes());
     hash.write(options.srdf.as_deref().unwrap_or_default().as_bytes());
     hash.write(format!("{:?}", options.spheres).as_bytes());
+    if options.spheres.budget.is_none() {
+        hash.write(b"\0hands\0");
+        hash.write(&(options.ee_links.len().max(1) as u64).to_le_bytes());
+    }
     // The fit samples the effective joint ranges to select self-collision pairs.
     let positions: BTreeMap<_, _> = options
         .joint_limits
@@ -78,15 +82,14 @@ struct Meshes<'a> {
 impl<'a> Meshes<'a> {
     fn try_new(urdf: &'a str, options: &RobotOptions) -> Result<Self> {
         let doc = Document::parse(urdf)?;
-        let geometry = match options.spheres.geometry {
-            SphereGeometry::Collision => "collision",
-            SphereGeometry::Visual => "visual",
-        };
         let meshes = doc
             .root_element()
             .children()
             .filter(|node| node.has_tag_name("link"))
-            .flat_map(|link| link.children().filter(|node| node.has_tag_name(geometry)))
+            .flat_map(|link| {
+                link.children()
+                    .filter(|node| node.has_tag_name("collision"))
+            })
             .flat_map(|shape| {
                 shape
                     .children()
@@ -143,7 +146,7 @@ impl<'a> Meshes<'a> {
     }
 }
 
-// Match batchplan 0.11's URDF loader. A package root owns the URI when its manifest names
+// Match batchplan's URDF loader. A package root owns the URI when its manifest names
 // the package, even when the referenced mesh is missing.
 fn resolve_mesh(uri: &str, directories: &[PathBuf]) -> Result<PathBuf> {
     let Some(rest) = uri.strip_prefix("package://") else {

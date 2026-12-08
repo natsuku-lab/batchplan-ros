@@ -15,7 +15,6 @@ ARGUMENTS = {
     "joint_limits_file": ("", str, "MoveIt joint_limits.yaml"),
     "device": ("cpu", str, "'cpu' or 'gpu'"),
     "controller_action": ("", str, "FollowJointTrajectory action used to execute plans"),
-    "sphere_budget": ("64", int, "Collision spheres shared by selected robot links"),
     "sphere_enforce_mesh_bounds": ("false", bool, "Bound sphere overhang without exceeding the budget; surface gaps are permitted"),
     "sphere_max_mesh_penetration": ("0.0", float, "Maximum sphere overhang in meters when mesh bounds are enforced"),
     "world_sdf_voxel_size": ("0.01", float, "Grid spacing of URDF world meshes' distance grids, in meters"),
@@ -37,6 +36,12 @@ def generate_launch_description():
     )
     declared.append(
         DeclareLaunchArgument(
+            "sphere_budget", default_value="",
+            description="Collision spheres shared by selected robot links; empty derives them from the robot",
+        )
+    )
+    declared.append(
+        DeclareLaunchArgument(
             "parameters_file", default_value="",
             description="Optional ROS parameter YAML file for all backend/search settings",
         )
@@ -51,6 +56,8 @@ def _planner_node(context, parameters):
     parameters = dict(parameters)
     if LaunchConfiguration("robot_link_roots").perform(context).strip() not in ("", "[]"):
         parameters["robot_link_roots"] = ParameterValue(LaunchConfiguration("robot_link_roots"))
+    if LaunchConfiguration("sphere_budget").perform(context).strip():
+        parameters["sphere_budget"] = ParameterValue(LaunchConfiguration("sphere_budget"), value_type=int)
     parameter_sources = [parameters]
     parameters_file = LaunchConfiguration("parameters_file", default="").perform(context)
     if parameters_file:

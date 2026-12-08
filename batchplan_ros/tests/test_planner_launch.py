@@ -24,7 +24,7 @@ class PlannerLaunchParametersTest(unittest.TestCase):
         spec.loader.exec_module(cls.module)
 
     def test_mesh_bounds_arguments_reach_node_as_bool_and_float(self):
-        for enabled, penetration in (("false", "0.0"), ("true", "0.002")):
+        for enabled, penetration, budget in (("false", "0.0", ""), ("true", "0.002", "17")):
             with self.subTest(enabled=enabled, penetration=penetration):
                 context = self.context_type()
                 context.launch_configurations.update(
@@ -33,6 +33,7 @@ class PlannerLaunchParametersTest(unittest.TestCase):
                 context.launch_configurations.update(
                     robot_link_roots="[]",
                     parameters_file="",
+                    sphere_budget=budget,
                     sphere_enforce_mesh_bounds=enabled,
                     sphere_max_mesh_penetration=penetration,
                 )
@@ -49,6 +50,12 @@ class PlannerLaunchParametersTest(unittest.TestCase):
                 self.assertIs(type(allowed), float)
                 self.assertEqual(bounded, enabled == "true")
                 self.assertEqual(allowed, float(penetration))
+                if budget:
+                    emitted_budget = emitted["sphere_budget"].evaluate(context)
+                    self.assertIs(type(emitted_budget), int)
+                    self.assertEqual(emitted_budget, int(budget))
+                else:
+                    self.assertNotIn("sphere_budget", emitted)
 
 
 if __name__ == "__main__":

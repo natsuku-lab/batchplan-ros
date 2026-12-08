@@ -151,6 +151,22 @@ fn a_missing_visual_only_mesh_does_not_prevent_a_cached_fit() {
 }
 
 #[test]
+fn changing_the_hand_count_refits_spheres_with_the_derived_budget() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options.ee_links = vec!["moving".into()];
+    let single = Planner::try_new(SLIDE, None, &options).unwrap();
+    let fit = single.robot().qualify(&Default::default()).unwrap();
+    assert_eq!(fit.budget.unwrap().spheres, 64);
+
+    options.ee_links.push("anchor".into());
+    let dual = Planner::try_new(SLIDE, None, &options).unwrap();
+    let fit = dual.robot().qualify(&Default::default()).unwrap();
+    assert_eq!(fit.budget.unwrap().spheres, 128);
+    assert_eq!(fixture.cache_entries(), 2);
+}
+
+#[test]
 fn changing_position_limits_recomputes_the_ignored_pairs() {
     let fixture = Fixture::new();
     let mut options = fixture.options();
@@ -191,7 +207,7 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
         r#"<box size="0.08 0.08 0.08"/>"#,
     );
     let mut options = fixture.options();
-    options.sphere_budget = 17;
+    options.sphere_budget = Some(17);
     for (enforce, penetration, entries) in [
         (false, 0.0, 1),
         (false, 0.002, 1),
@@ -201,7 +217,7 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
         options.sphere_enforce_mesh_bounds = enforce;
         options.sphere_max_mesh_penetration = penetration;
         let planner = Planner::try_new(&urdf, None, &options).unwrap();
-        let fit = planner.robot().qualify().unwrap();
+        let fit = planner.robot().qualify(&Default::default()).unwrap();
         assert_eq!(fit.links.len(), 2, "both boxes have fitted spheres");
         let sphere_count: usize = fit.links.iter().map(|link| link.spheres).sum();
         assert!(sphere_count <= 17, "the fit used {sphere_count} spheres");

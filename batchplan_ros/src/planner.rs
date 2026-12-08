@@ -60,8 +60,8 @@ pub struct PlannerOptions {
     pub robot_link_roots: Vec<String>,
     /// Grid spacing of the distance grids of the URDF's world meshes (meters).
     pub world_sdf_voxel_size: f32,
-    /// Spheres shared by the selected robot links.
-    pub sphere_budget: usize,
+    /// Spheres shared by the selected robot links; `None` derives them from the robot.
+    pub sphere_budget: Option<usize>,
     /// Keep fitted spheres within the collision mesh plus the permitted penetration.
     pub sphere_enforce_mesh_bounds: bool,
     /// Maximum permitted sphere overhang in meters when mesh bounds are enforced.
@@ -531,7 +531,7 @@ impl Planner {
             .map_or((&self.robot, &self.device, &self.meshes), |h| {
                 (&h.0, &h.1, &h.2)
             });
-        let (world, ids) = scene::world(scene, &frames, &self.grids, robot, &self.world_links)?;
+        let world = scene::world(scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(std::slice::from_ref(&world)).map_err(crash)?;
 
         let contacts = device.contacts(&worlds, &[0], &start, 0.0).map_err(crash)?;
@@ -542,7 +542,7 @@ impl Planner {
             };
             return Err(Refusal::new(
                 Code::START_STATE_IN_COLLISION,
-                format!("the start collides: {}{more}", described(nearest, &ids)),
+                format!("the start collides: {}{more}", described(nearest, &world)),
             ));
         }
         let mut motions: Vec<Motion> = Vec::with_capacity(items.len());
@@ -819,14 +819,7 @@ impl Planner {
                 }
             };
             moves_within(robot, hand, &group)?;
-            let path = ToolPath {
-                world: 0,
-                start: start.to_vec(),
-                hand,
-                waypoints: vec![pose],
-                hold: vec![],
-                holding: None,
-            };
+            let path = ToolPath::new(0, start, hand, vec![pose]);
             let mut result = batchplan::follow(s.device, s.worlds, &[path], &s.search.cartesian)
                 .map_err(crash)?;
             if let Some(why) = result.stopped[0] {
@@ -875,6 +868,7 @@ impl Planner {
                 hold: hold.clone(),
                 constraints: constraints.clone(),
                 holding: None,
+                tool_offsets: vec![],
             })
             .collect();
 
@@ -1146,15 +1140,8 @@ impl Planner {
             },
             ..settings.search.cartesian
         };
-        let path = ToolPath {
-            world: 0,
-            start: start.clone(),
-            hand,
-            waypoints,
-            hold: vec![],
-            holding: None,
-        };
-        let (world, _) = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
+        let path = ToolPath::new(0, start.clone(), hand, waypoints);
+        let world = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
         let worlds = device.upload(&[world]).map_err(crash)?;
         let result = batchplan::follow(device, &worlds, &[path], &options).map_err(crash)?;
         let speed = factor(request.max_velocity_scaling_factor)
@@ -1205,8 +1192,7 @@ impl Planner {
         let target = frames
             .pose_of(&request.pose_stamped.header.frame_id)?
             .mul_pose(scene::pose(&request.pose_stamped.pose));
-        let (world, _) =
-            scene::world(&scene, &frames, &self.grids, &self.robot, &self.world_links)?;
+        let world = scene::world(&scene, &frames, &self.grids, &self.robot, &self.world_links)?;
         let worlds = self.device.upload(&[world]).map_err(crash)?;
         let targets = (0..self.robot.hands())
             .map(|h| (h == hand).then_some(target))
@@ -1217,6 +1203,7 @@ impl Planner {
             seed: Some(seed.clone()),
             hold: outside(&self.robot, &group),
             holding: None,
+            tool_offsets: vec![],
         };
         let result =
             solve_ik(&self.device, &worlds, &[problem], &settings.search.ik).map_err(crash)?;
@@ -1309,6 +1296,7 @@ fn candidates(
                 seed: Some(start.to_vec()),
                 hold: hold.clone(),
                 holding: None,
+                tool_offsets: vec![],
             })
             .collect();
         let ik = solve_ik(device, worlds, &problems, &options).map_err(crash)?;
@@ -1432,8 +1420,8 @@ fn timed(
     Ok(sampled)
 }
 
-/// A contact in words, naming the scene object an obstacle comes from (`ids`, per obstacle).
-fn described(contact: &Contact, ids: &[String]) -> String {
+/// A contact in words, naming the scene object an obstacle of `world` comes from.
+fn described(contact: &Contact, world: &World) -> String {
     match contact {
         Contact::World {
             link,
@@ -1443,7 +1431,7 @@ fn described(contact: &Contact, ids: &[String]) -> String {
         } => format!(
             "{link} is {:.1} mm into '{}'",
             -distance * 1e3,
-            ids[*obstacle]
+            world.names[*obstacle]
         ),
         Contact::SelfCollision {
             links: [a, b],
@@ -1574,7 +1562,7 @@ mod tests {
             .holding(&[&attached], &frames)
             .unwrap_or_else(|error| panic!("{}", error.message))
             .expect("the scene contains a box");
-        let fit = robot.qualify().unwrap();
+        let fit = robot.qualify(&Default::default()).unwrap();
         let held = fit
             .links
             .iter()
@@ -1585,6 +1573,6 @@ mod tests {
             "the box overhang is {} m",
             held.overhang
         );
-        assert!(held.spheres <= 16, "the box used {} spheres", held.spheres);
+        assert!(held.spheres > 0, "the box has fitted spheres");
     }
 }

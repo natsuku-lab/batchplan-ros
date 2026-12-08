@@ -28,7 +28,7 @@ These obstacles are part of every request, alongside the request's planning scen
 | Parameter | Default | Meaning |
 |---|---|---|
 | `robot_link_roots` | `[]` | Links whose strict descendants are the robot; empty for the whole URDF. |
-| `sphere_budget` | `64` | Collision spheres for the robot links. Large robots need more: coarse spheres reach past the geometry and can refuse goals MoveIt accepts. Fits are cached per budget. |
+| `sphere_budget` | unset | Collision spheres for the robot links. Unset, batchplan derives it from the robot: six for each moving link with collision geometry and at least 64 for each hand, so a single arm gets 64 and TIAGo Pro's two arms more. Coarse spheres reach past the geometry and can refuse goals MoveIt accepts. Fits are cached per budget. |
 | `world_sdf_voxel_size` | `0.01` | Grid spacing of a world mesh's distance grid, in meters. |
 
 batchplan decides which values, shapes and meshes it can plan with, and the node reports its refusal at startup.
@@ -41,10 +41,6 @@ budget scale. In unbounded mode, malformed, open, or inconsistently oriented
 meshes can make the actual sphere overhang exceed what those figures suggest.
 
 ### Bounded collision spheres
-
-Build with a sibling `batchplan` checkout that exposes `SphereOptions::max_overhang`.
-The ROS node uses batchplan `0.12.0-beta.1` from `../../batchplan` relative to its
-Cargo manifest. Core `main` at `b6ffaaa` provides this API.
 
 To cap sphere overhang, pass a parameter file at startup.
 
@@ -71,14 +67,14 @@ limit when bounds are enabled and to `None` when they are disabled.
 Bounded fitting caps each final radius at its clearance to the original
 triangle surface plus the requested limit, rounding inward. The sphere budget
 and penetration limit both hold even where clipping leaves mesh surfaces
-uncovered. Check the `qualify` report's uncovered percentage. Final mesh path
+uncovered. Check the `qualify` report's surface gap. Final mesh path
 validation remains enabled.
 
-Bounded mode rejects open, inconsistently wound or nonfinite meshes, invalid
-original sphere centers and missing fitted links. The core revalidates supplied
-and cached models against the geometry and budget. ROS scene attachments inherit
-the overhang limit and keep their individual budgets. Direct core attachments
-and per-problem held objects use their own sphere options.
+Bounded mode rejects open, inconsistently wound, or nonfinite meshes and links
+where no sphere fits. The core revalidates the overhang of supplied
+and cached models against the geometry. ROS scene attachments inherit the
+overhang limit. Their sphere budget guides the choice of fitting method.
+Direct core attachments and per-problem held objects use their own sphere options.
 
 ## Collision visualization
 

@@ -92,12 +92,12 @@ fn main() -> Result<()> {
         .read_only()?;
     let threads =
         usize::try_from(threads_parameter.get()).context("cpu_threads must be nonnegative")?;
-    let budget_parameter = node
-        .declare_parameter::<i64>("sphere_budget")
-        .default(PlannerOptions::default().sphere_budget as i64)
-        .read_only()?;
-    let sphere_budget =
-        usize::try_from(budget_parameter.get()).context("sphere_budget must be nonnegative")?;
+    let budget_parameter = node.declare_parameter::<i64>("sphere_budget").optional()?;
+    let sphere_budget = budget_parameter
+        .get()
+        .map(usize::try_from)
+        .transpose()
+        .context("sphere_budget must be nonnegative")?;
     let mesh_bounds_parameter = node
         .declare_parameter::<bool>("sphere_enforce_mesh_bounds")
         .default(false)
