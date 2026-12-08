@@ -39,13 +39,16 @@ use ros_env::visualization_msgs::msg::MarkerArray;
 
 use crate::execution::{Outcome, Waits, execute};
 
-fn mesh_penetration_meters(value: f64) -> Result<f32> {
+fn max_overhang_meters(value: f64) -> Result<Option<f32>> {
+    if value == -1.0 {
+        return Ok(None);
+    }
     let converted = value as f32;
     anyhow::ensure!(
         value.is_finite() && value >= 0.0 && converted.is_finite(),
-        "sphere_max_mesh_penetration must be finite, nonnegative, and representable as f32"
+        "sphere_max_overhang must be -1.0 or finite, nonnegative, and representable as f32"
     );
-    Ok(converted)
+    Ok(Some(converted))
 }
 
 fn main() -> Result<()> {
@@ -98,16 +101,11 @@ fn main() -> Result<()> {
         .map(usize::try_from)
         .transpose()
         .context("sphere_budget must be nonnegative")?;
-    let mesh_bounds_parameter = node
-        .declare_parameter::<bool>("sphere_enforce_mesh_bounds")
-        .default(false)
+    let max_overhang_parameter = node
+        .declare_parameter::<f64>("sphere_max_overhang")
+        .default(-1.0)
         .read_only()?;
-    let sphere_enforce_mesh_bounds = mesh_bounds_parameter.get();
-    let mesh_penetration_parameter = node
-        .declare_parameter::<f64>("sphere_max_mesh_penetration")
-        .default(0.0)
-        .read_only()?;
-    let sphere_max_mesh_penetration = mesh_penetration_meters(mesh_penetration_parameter.get())?;
+    let sphere_max_overhang = max_overhang_meters(max_overhang_parameter.get())?;
     let mut seconds = |name: &str, default: f64| -> Result<Duration> {
         let parameter = node
             .declare_parameter::<f64>(name)
@@ -142,8 +140,7 @@ fn main() -> Result<()> {
         }),
         trajectory_dt: settings.trajectory_dt,
         sphere_budget,
-        sphere_enforce_mesh_bounds,
-        sphere_max_mesh_penetration,
+        sphere_max_overhang,
         search: settings.search,
     };
 
@@ -648,21 +645,23 @@ fn default_cache_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::mesh_penetration_meters;
+    use super::max_overhang_meters;
 
     #[test]
-    fn mesh_penetration_conversion_rejects_nonfinite_negative_and_overflow() {
-        assert_eq!(mesh_penetration_meters(0.0).unwrap(), 0.0);
-        assert_eq!(mesh_penetration_meters(0.002).unwrap(), 0.002f32);
+    fn max_overhang_parameter_maps_sentinel_and_rejects_invalid_values() {
+        assert_eq!(max_overhang_meters(-1.0).unwrap(), None);
+        assert_eq!(max_overhang_meters(0.0).unwrap(), Some(0.0));
+        assert_eq!(max_overhang_meters(0.002).unwrap(), Some(0.002f32));
         for value in [
             f64::NAN,
             f64::INFINITY,
             f64::NEG_INFINITY,
             -0.001,
             -1e-300,
+            -2.0,
             f64::MAX,
         ] {
-            assert!(mesh_penetration_meters(value).is_err(), "accepted {value}");
+            assert!(max_overhang_meters(value).is_err(), "accepted {value}");
         }
     }
 }

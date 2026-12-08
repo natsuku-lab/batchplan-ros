@@ -208,14 +208,8 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
     );
     let mut options = fixture.options();
     options.sphere_budget = Some(17);
-    for (enforce, penetration, entries) in [
-        (false, 0.0, 1),
-        (false, 0.002, 1),
-        (true, 0.0, 2),
-        (true, 0.002, 3),
-    ] {
-        options.sphere_enforce_mesh_bounds = enforce;
-        options.sphere_max_mesh_penetration = penetration;
+    for (max_overhang, entries) in [(None, 1), (Some(0.0), 2), (Some(0.002), 3)] {
+        options.sphere_max_overhang = max_overhang;
         let planner = Planner::try_new(&urdf, None, &options).unwrap();
         let fit = planner.robot().qualify(&Default::default()).unwrap();
         assert_eq!(fit.links.len(), 2, "both boxes have fitted spheres");
@@ -226,10 +220,10 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
             .iter()
             .map(|link| link.overhang)
             .fold(0.0, f32::max);
-        if enforce {
+        if let Some(max_overhang) = max_overhang {
             assert!(
-                overhang <= penetration + 1e-6,
-                "{overhang} exceeds {penetration} m"
+                overhang <= max_overhang + 1e-6,
+                "{overhang} exceeds {max_overhang} m"
             );
         } else {
             assert!(
@@ -246,14 +240,14 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
 }
 
 #[test]
-fn invalid_mesh_penetration_is_rejected_before_loading_a_robot() {
+fn invalid_sphere_overhang_is_rejected_before_loading_a_robot() {
     for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.001] {
         let options = PlannerOptions {
-            sphere_max_mesh_penetration: value,
+            sphere_max_overhang: Some(value),
             ..Default::default()
         };
         let error = Planner::try_new(SLIDE, None, &options).unwrap_err();
-        assert!(error.to_string().contains("sphere_max_mesh_penetration"));
+        assert!(error.to_string().contains("sphere_max_overhang"));
     }
 }
 

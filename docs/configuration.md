@@ -49,24 +49,22 @@ To cap sphere overhang, pass a parameter file at startup.
 /**:
   ros__parameters:
     sphere_budget: 2048
-    sphere_enforce_mesh_bounds: true
-    sphere_max_mesh_penetration: 0.002
+    sphere_max_overhang: 0.002
 ```
 
 ```bash
 ros2 launch batchplan_ros planner.launch.py parameters_file:=/absolute/path/bounded-spheres.yaml
 ```
 
-`sphere_enforce_mesh_bounds` defaults to `false`. The finite, nonnegative
-`sphere_max_mesh_penetration` is in meters and defaults to `0.0`. With bounds
-enabled, zero keeps spheres wholly inside the closed mesh, while `0.002`
-permits at most 2 mm of overhang. These startup fields are also available on
-`PlannerOptions`. The ROS node sets `SphereOptions::max_overhang` to the chosen
-limit when bounds are enabled and to `None` when they are disabled.
+`sphere_max_overhang` is a read-only ROS `double` in meters. Its default of
+`-1.0` disables the limit; `0.0` keeps spheres within the closed mesh, and
+`0.002` permits at most 2 mm of overhang. The node maps `-1.0` to
+`SphereOptions::max_overhang: None` and nonnegative values to `Some(value)`.
+`PlannerOptions::sphere_max_overhang` uses the same optional representation.
 
 Bounded fitting caps each final radius at its clearance to the original
 triangle surface plus the requested limit, rounding inward. The sphere budget
-and penetration limit both hold even where clipping leaves mesh surfaces
+and the overhang limit both hold even where clipping leaves mesh surfaces
 uncovered. Check the `qualify` report's surface gap. Final mesh path
 validation remains enabled.
 

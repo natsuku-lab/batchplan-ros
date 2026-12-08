@@ -23,9 +23,9 @@ class PlannerLaunchParametersTest(unittest.TestCase):
         cls.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.module)
 
-    def test_mesh_bounds_arguments_reach_node_as_bool_and_float(self):
-        for enabled, penetration, budget in (("false", "0.0", ""), ("true", "0.002", "17")):
-            with self.subTest(enabled=enabled, penetration=penetration):
+    def test_sphere_max_overhang_is_a_typed_float(self):
+        for max_overhang, budget in (("-1.0", ""), ("0.0", ""), ("0.002", "17")):
+            with self.subTest(max_overhang=max_overhang):
                 context = self.context_type()
                 context.launch_configurations.update(
                     {name: default for name, (default, _, _) in self.module.ARGUMENTS.items()}
@@ -34,8 +34,7 @@ class PlannerLaunchParametersTest(unittest.TestCase):
                     robot_link_roots="[]",
                     parameters_file="",
                     sphere_budget=budget,
-                    sphere_enforce_mesh_bounds=enabled,
-                    sphere_max_mesh_penetration=penetration,
+                    sphere_max_overhang=max_overhang,
                 )
                 parameters = {
                     name: self.parameter_type(self.configuration_type(name), value_type=value_type)
@@ -44,12 +43,9 @@ class PlannerLaunchParametersTest(unittest.TestCase):
                 with patch.object(self.module, "Node", side_effect=lambda **kwargs: kwargs):
                     node = self.module._planner_node(context, parameters)[0]
                 emitted = node["parameters"][0]
-                bounded = emitted["sphere_enforce_mesh_bounds"].evaluate(context)
-                allowed = emitted["sphere_max_mesh_penetration"].evaluate(context)
-                self.assertIs(type(bounded), bool)
+                allowed = emitted["sphere_max_overhang"].evaluate(context)
                 self.assertIs(type(allowed), float)
-                self.assertEqual(bounded, enabled == "true")
-                self.assertEqual(allowed, float(penetration))
+                self.assertEqual(allowed, float(max_overhang))
                 if budget:
                     emitted_budget = emitted["sphere_budget"].evaluate(context)
                     self.assertIs(type(emitted_budget), int)

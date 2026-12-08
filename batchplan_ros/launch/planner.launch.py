@@ -15,8 +15,7 @@ ARGUMENTS = {
     "joint_limits_file": ("", str, "MoveIt joint_limits.yaml"),
     "device": ("cpu", str, "'cpu' or 'gpu'"),
     "controller_action": ("", str, "FollowJointTrajectory action used to execute plans"),
-    "sphere_enforce_mesh_bounds": ("false", bool, "Bound sphere overhang without exceeding the budget; surface gaps are permitted"),
-    "sphere_max_mesh_penetration": ("0.0", float, "Maximum sphere overhang in meters when mesh bounds are enforced"),
+    "sphere_max_overhang": ("-1.0", float, "Maximum sphere overhang in meters; -1 disables the limit"),
     "world_sdf_voxel_size": ("0.01", float, "Grid spacing of URDF world meshes' distance grids, in meters"),
     "trajectory_dt": ("0.02", float, "Returned trajectory sample interval in seconds"),
 }
