@@ -156,12 +156,12 @@ fn changing_the_hand_count_refits_spheres_with_the_derived_budget() {
     let mut options = fixture.options();
     options.ee_links = vec!["moving".into()];
     let single = Planner::try_new(SLIDE, None, &options).unwrap();
-    let fit = single.robot().qualify(&Default::default()).unwrap();
+    let fit = single.robot().qualify(false).unwrap();
     assert_eq!(fit.budget.unwrap().spheres, 64);
 
     options.ee_links.push("anchor".into());
     let dual = Planner::try_new(SLIDE, None, &options).unwrap();
-    let fit = dual.robot().qualify(&Default::default()).unwrap();
+    let fit = dual.robot().qualify(false).unwrap();
     assert_eq!(fit.budget.unwrap().spheres, 128);
     assert_eq!(fixture.cache_entries(), 2);
 }
@@ -211,7 +211,7 @@ fn bounded_sphere_settings_reach_the_fitter_and_separate_cache_entries() {
     for (max_overhang, entries) in [(None, 1), (Some(0.0), 2), (Some(0.002), 3)] {
         options.sphere_max_overhang = max_overhang;
         let planner = Planner::try_new(&urdf, None, &options).unwrap();
-        let fit = planner.robot().qualify(&Default::default()).unwrap();
+        let fit = planner.robot().qualify(false).unwrap();
         assert_eq!(fit.links.len(), 2, "both boxes have fitted spheres");
         let sphere_count: usize = fit.links.iter().map(|link| link.spheres).sum();
         assert!(sphere_count <= 17, "the fit used {sphere_count} spheres");

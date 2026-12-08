@@ -1514,6 +1514,10 @@ mod tests {
             object,
             ..Default::default()
         };
+        let state = RobotState {
+            attached_collision_objects: vec![attached],
+            ..Default::default()
+        };
         let scene = PlanningScene::default();
         let frames = Frames::new(
             &planner.robot,
@@ -1524,10 +1528,10 @@ mod tests {
             &scene,
         );
         let (robot, _, _) = planner
-            .holding(&[&attached], &frames)
+            .holding(&[&state], &frames)
             .unwrap_or_else(|error| panic!("{}", error.message))
             .expect("the scene contains a box");
-        let fit = robot.qualify(&Default::default()).unwrap();
+        let fit = robot.qualify(false).unwrap();
         let held = fit
             .links
             .iter()
