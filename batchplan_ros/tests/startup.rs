@@ -109,9 +109,11 @@ fn an_edit_to_the_mesh_the_fitter_opens_invalidates_the_cache() {
 
     fs::remove_file(&mesh).unwrap();
     let error = Planner::try_new(&urdf, None, &options).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("reading mesh package://fixture/mesh.stl"));
+    assert!(
+        error
+            .to_string()
+            .contains("reading mesh package://fixture/mesh.stl")
+    );
     tetrahedron(&mesh, 0.5);
 
     options.cache_dir = None;
