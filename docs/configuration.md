@@ -113,7 +113,9 @@ The node exposes the following search settings.
 | `ik.*` | `seeds`, `iterations`, `max_step`, `position_tolerance`, `rotation_tolerance`, `rng_seed` |
 | `planning.*` | `seeds`, `control_points`, `max_samples`, `clearance`, `rng_seed` |
 | `cartesian.*` | `step`, `precision`, `rotation_precision` |
-| the node's own | `solutions_per_pose` (4 IK solutions planned to per pose goal), `solution_distance` (0.05, how far apart in joint space they must be), `default_planning_time` (5 s, for requests that allow none), `trajectory_dt` (0.02 s between waypoints) |
+| the node's own | `solutions_per_pose` (4 IK solutions planned to per pose goal), `solution_distance` (0.05, how far apart in joint space they must be), `default_planning_time` (5 s, for requests that allow none), `trajectory_dt` (0.02 s reference time between waypoints and mesh checks at full speed), `trajectory_ds` (0.0 maximum per-joint displacement between waypoints and mesh checks) |
+
+Either spacing limit can be disabled with `0.0`. When both are positive, a waypoint is added when either limit is reached. Both cannot be zero.
 
 When upgrading from 0.18, move `planning.rrt.max_iterations` to `planning.max_samples`. Set `planning.clearance` to the desired shortcut clearance in meters (default 0.01). The initial search requests 1.5 times that distance. The unified `planning.rng_seed` defaults to 0 for search and optimization. In 0.18 it defaulted to 2 and controlled optimization alone. Remove unlisted settings from parameter files and service clients.
 

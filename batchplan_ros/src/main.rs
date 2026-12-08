@@ -139,6 +139,7 @@ fn main() -> Result<()> {
             PathBuf::from(cache_dir)
         }),
         trajectory_dt: settings.trajectory_dt,
+        trajectory_ds: settings.trajectory_ds,
         sphere_budget,
         sphere_max_overhang,
         search: settings.search,
@@ -231,6 +232,7 @@ fn declare_settings(node: &Node) -> Result<(PlannerSettings, Vec<Box<dyn std::an
     let defaults = PlannerSettings {
         search: SearchOptions::default(),
         trajectory_dt: PlannerOptions::default().trajectory_dt,
+        trajectory_ds: PlannerOptions::default().trajectory_ds,
     };
     let mut values = defaults.parameters();
     let mut declared: Vec<Box<dyn std::any::Any>> = vec![];

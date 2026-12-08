@@ -64,8 +64,10 @@ pub struct PlannerOptions {
     pub sphere_budget: Option<usize>,
     /// Maximum sphere overhang beyond collision geometry in meters; `None` leaves it unbounded.
     pub sphere_max_overhang: Option<f32>,
-    /// Spacing of returned waypoints, in seconds.
+    /// Reference time between waypoints and mesh checks at full speed; zero disables this limit.
     pub trajectory_dt: f32,
+    /// Maximum per-joint displacement between waypoints and mesh checks; zero disables this limit.
+    pub trajectory_ds: f32,
     /// IK, free-space and Cartesian search settings.
     pub search: SearchOptions,
 }
@@ -93,6 +95,7 @@ impl Default for PlannerOptions {
             robot_link_roots: vec![],
             world_sdf_voxel_size: SdfOptions::default().voxel,
             trajectory_dt: 0.02,
+            trajectory_ds: 0.0,
             search: SearchOptions::default(),
         }
     }
@@ -129,6 +132,7 @@ struct Setting<'a> {
     scene: &'a PlanningScene,
     search: &'a SearchOptions,
     dt: f32,
+    trajectory_ds: f32,
 }
 
 /// One planned motion: the joints it moves, its path (B-spline control points, empty for one that
@@ -138,9 +142,10 @@ struct Motion {
     path: Vec<f32>,
     speed: f32,
     cap: Option<HandSpeed>,
+    trajectory_ds: f32,
     /// What the hands keep along it, which a join passing into or out of it keeps too.
     constraints: Vec<HandConstraint>,
-    sampled: JointTrajectory,
+    sampled: trajectory::Samples,
 }
 
 impl Motion {
@@ -299,6 +304,7 @@ impl Planner {
             defaults: PlannerSettings {
                 search: o.search.clone(),
                 trajectory_dt: o.trajectory_dt,
+                trajectory_ds: o.trajectory_ds,
             },
             configurations: RwLock::new(HashMap::new()),
             updating: Mutex::new(()),
@@ -552,6 +558,7 @@ impl Planner {
                 scene,
                 search: &settings[k].search,
                 dt: settings[k].trajectory_dt,
+                trajectory_ds: settings[k].trajectory_ds,
             };
             let from = motions.last().map_or(&start[..], |m| m.end());
             // The first item's budget counts from the request, the others' from their own start.
@@ -605,7 +612,7 @@ impl Planner {
         // Each stretch of motions joined, timed and clear of the meshes; a lone motion, or motions
         // whose joined stretch grazes the meshes, as planned.
         let n = robot.dof();
-        let mut pieces: Vec<(&[usize], JointTrajectory)> = vec![];
+        let mut pieces: Vec<(&[usize], trajectory::Samples)> = vec![];
         for chain in chains {
             if chain.len() == 1 {
                 let motion = &motions[chain.start];
@@ -638,8 +645,9 @@ impl Planner {
                             .iter()
                             .map(|s| s.trajectory_dt)
                             .fold(f32::INFINITY, f32::min),
+                        first.trajectory_ds,
                     )?;
-                    if clear_on_meshes(meshes, &world, &sampled)? {
+                    if clear_on_meshes(meshes, &world, n, &sampled.positions)? {
                         pieces.push((&first.group, sampled));
                         continue;
                     }
@@ -652,7 +660,7 @@ impl Planner {
             }
         }
         // A trajectory per run of one group, as Pilz builds them.
-        let mut runs: Vec<(&[usize], Vec<JointTrajectory>)> = vec![];
+        let mut runs: Vec<(&[usize], Vec<trajectory::Samples>)> = vec![];
         for (group, piece) in pieces {
             match runs.last_mut() {
                 Some((run_group, run)) if *run_group == group => run.push(piece),
@@ -782,11 +790,12 @@ impl Planner {
             &request.cartesian_speed_limited_link,
             request.max_cartesian_speed,
         )?;
-        let motion = |path: Vec<f32>, sampled: JointTrajectory| Motion {
+        let motion = |path: Vec<f32>, sampled: trajectory::Samples| Motion {
             group: group.clone(),
             path,
             speed,
             cap,
+            trajectory_ds: s.trajectory_ds,
             constraints: constraints.clone(),
             sampled,
         };
@@ -824,8 +833,8 @@ impl Planner {
                 ));
             }
             let path = result.path;
-            let sampled = timed(robot, &path, start, speed, cap, s.dt)?;
-            if !clear_on_meshes(s.meshes, s.world, &sampled)? {
+            let sampled = timed(robot, &path, start, speed, cap, s.dt, s.trajectory_ds)?;
+            if !clear_on_meshes(s.meshes, s.world, robot.dof(), &sampled.positions)? {
                 return Err(Refusal::new(
                     Code::PLANNING_FAILED,
                     "the straight line touches the robot's or the scene's meshes",
@@ -906,8 +915,8 @@ impl Planner {
                 found |= !solved.is_empty();
                 solved.sort_by(|a, b| a.0.total_cmp(&b.0));
                 for (_, path) in solved {
-                    let sampled = timed(robot, path, start, speed, cap, s.dt)?;
-                    if clear_on_meshes(s.meshes, s.world, &sampled)? {
+                    let sampled = timed(robot, path, start, speed, cap, s.dt, s.trajectory_ds)?;
+                    if clear_on_meshes(s.meshes, s.world, robot.dof(), &sampled.positions)? {
                         return Ok(motion(path.to_vec(), sampled));
                     }
                     touched = true;
@@ -1153,6 +1162,7 @@ impl Planner {
             speed,
             cap,
             settings.trajectory_dt,
+            settings.trajectory_ds,
         )?;
         let start_state = RobotState {
             joint_state: state::joint_state(robot, &start),
@@ -1374,7 +1384,8 @@ fn moves_within(robot: &Robot, hand: usize, group: &[usize]) -> Result<(), Refus
 
 /// `path` (B-spline control points, or none for a motion that stays at `start`) timed within the
 /// joints' limits slowed by `speed`, as MoveIt's scaling factors slow them, and with the hand under
-/// `cap` where there is one; sampled every `dt`.
+/// `cap` where there is one; samples are added when either positive spacing limit is reached.
+/// The time limit is scaled by `speed` so slower trajectories keep the same sample count.
 fn timed(
     robot: &Robot,
     path: &[f32],
@@ -1382,26 +1393,138 @@ fn timed(
     speed: f32,
     cap: Option<HandSpeed>,
     dt: f32,
-) -> Result<JointTrajectory, Refusal> {
+    trajectory_ds: f32,
+) -> Result<trajectory::Samples, Refusal> {
     if path.is_empty() {
         let zeros = vec![0.0; start.len()];
-        return Ok(JointTrajectory {
+        let stopped = JointTrajectory {
             dof: start.len(),
             dt,
             duration: 0.0,
             positions: start.to_vec(),
             velocities: zeros.clone(),
             accelerations: zeros,
-        });
+        };
+        return Ok(trajectory::Samples::from_uniform(&stopped));
     }
     let timing = Timing {
         speed_scale: speed,
         hand_speeds: cap.into_iter().collect(),
         ..Timing::default()
     };
-    Trajectory::time(robot, path, &timing)
-        .and_then(|t| t.sample(1.0 / dt))
-        .map_err(crash)
+    let trajectory = Trajectory::time(robot, path, &timing).map_err(crash)?;
+    sample_trajectory(&trajectory, dt / speed, trajectory_ds)
+}
+
+fn sample_trajectory(
+    trajectory: &Trajectory,
+    maximum_time_step: f32,
+    maximum_joint_step: f32,
+) -> Result<trajectory::Samples, Refusal> {
+    let mut start = batchplan::JointState::new(trajectory.dof);
+    trajectory.at(0.0, &mut start);
+    let mut end = batchplan::JointState::new(trajectory.dof);
+    trajectory.at(trajectory.duration(), &mut end);
+    let mut samples = trajectory::Samples::with_start(
+        trajectory.dof,
+        trajectory.duration(),
+        &start.position,
+        &start.velocity,
+        &start.acceleration,
+    );
+    append_joint_samples(
+        trajectory,
+        TrajectoryInterval {
+            start_time: 0.0,
+            start,
+            end_time: trajectory.duration(),
+            end,
+        },
+        SamplingLimits {
+            maximum_time_step,
+            maximum_joint_step,
+        },
+        0,
+        &mut samples,
+    )?;
+    Ok(samples)
+}
+
+struct TrajectoryInterval {
+    start_time: f32,
+    start: batchplan::JointState,
+    end_time: f32,
+    end: batchplan::JointState,
+}
+
+#[derive(Clone, Copy)]
+struct SamplingLimits {
+    maximum_time_step: f32,
+    maximum_joint_step: f32,
+}
+
+fn append_joint_samples(
+    trajectory: &Trajectory,
+    interval: TrajectoryInterval,
+    limits: SamplingLimits,
+    depth: usize,
+    samples: &mut trajectory::Samples,
+) -> Result<(), Refusal> {
+    let TrajectoryInterval {
+        start_time,
+        start,
+        end_time,
+        end,
+    } = interval;
+    let middle_time = (start_time + end_time) * 0.5;
+    let mut middle = batchplan::JointState::new(trajectory.dof);
+    trajectory.at(middle_time, &mut middle);
+    let distance = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let within_time_step =
+        limits.maximum_time_step == 0.0 || end_time - start_time <= limits.maximum_time_step;
+    let within_joint_step = limits.maximum_joint_step == 0.0
+        || (distance(&start.position, &end.position) <= limits.maximum_joint_step
+            && distance(&start.position, &middle.position) <= limits.maximum_joint_step
+            && distance(&middle.position, &end.position) <= limits.maximum_joint_step);
+    if within_time_step && within_joint_step {
+        samples.push(end_time, &end.position, &end.velocity, &end.acceleration);
+        return Ok(());
+    }
+    if depth >= 24 {
+        return Err(Refusal::new(
+            Code::FAILURE,
+            "joint-space collision sampling exceeded its subdivision limit",
+        ));
+    }
+    append_joint_samples(
+        trajectory,
+        TrajectoryInterval {
+            start_time,
+            start,
+            end_time: middle_time,
+            end: middle.clone(),
+        },
+        limits,
+        depth + 1,
+        samples,
+    )?;
+    append_joint_samples(
+        trajectory,
+        TrajectoryInterval {
+            start_time: middle_time,
+            start: middle,
+            end_time,
+            end,
+        },
+        limits,
+        depth + 1,
+        samples,
+    )
 }
 
 /// A contact in words, naming the scene object an obstacle of `world` comes from.
@@ -1433,14 +1556,15 @@ fn described(contact: &Contact, world: &World) -> String {
 fn clear_on_meshes(
     meshes: &MeshModel,
     world: &World,
-    sampled: &JointTrajectory,
+    dof: usize,
+    positions: &[f32],
 ) -> Result<bool, Refusal> {
-    let samples = sampled.positions.len() / sampled.dof;
+    let samples = positions.len() / dof;
     let clear = meshes
         .clearance(
             std::slice::from_ref(world),
             &vec![WorldId(0); samples],
-            &sampled.positions,
+            positions,
         )
         .map_err(crash)?;
     Ok(clear
