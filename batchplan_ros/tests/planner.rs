@@ -1029,6 +1029,38 @@ fn ik_finds_a_configuration_at_the_pose() {
     );
 }
 
+#[test]
+fn ik_checks_the_payload_against_workcell_fixtures() {
+    let down = PLANNER.robot().ee_pose(&full(&READY), Hand(0)).rotation;
+    let target = Pose::new(Vec3::new(0.3, 0.3, 0.4), down);
+    let mut ik = PositionIKRequest {
+        group_name: "panda_arm".into(),
+        ik_link_name: "panda_link8".into(),
+        ..Default::default()
+    };
+    ik.pose_stamped.header.frame_id = "panda_link0".into();
+    ik.pose_stamped.pose = pose_msg(target);
+    let current = current(&READY);
+    let (_, bare) = CELL.ik(&ik, Some(&current));
+    assert_eq!(bare.val, Code::SUCCESS, "{}", bare.message);
+
+    // At the requested hand pose the attached box is centered inside the workcell wall.
+    let offset = down.inverse() * (Vec3::from_array(WALL.0.map(|v| v as f32)) - target.position);
+    let link = "panda_link8";
+    ik.robot_state
+        .attached_collision_objects
+        .push(AttachedCollisionObject {
+            link_name: link.into(),
+            object: cuboid("payload", link, offset.to_array().map(f64::from), [0.06; 3]),
+            ..Default::default()
+        });
+    let (_, clear) = PLANNER.ik(&ik, Some(&current));
+    assert_eq!(clear.val, Code::SUCCESS, "{}", clear.message);
+    let (solution, blocked) = CELL.ik(&ik, Some(&current));
+    assert_eq!(blocked.val, Code::NO_IK_SOLUTION, "{}", blocked.message);
+    assert!(solution.joint_state.position.is_empty());
+}
+
 /// IK and pose goals move only their group's joints, as MoveIt's do: with a group that leaves out
 /// the first joint, `compute_ik` and a plan to a pose it reaches with that joint where the start
 /// has it keep it there.
