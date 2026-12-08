@@ -7,12 +7,12 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 mod constraints;
+mod fit_cache;
 mod goals;
 mod limits;
 mod planner;
 mod scene;
 mod search;
-mod sphere_cache;
 mod srdf;
 mod state;
 mod trajectory;

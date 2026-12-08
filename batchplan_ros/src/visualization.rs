@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use batchplan::glam::Vec3;
-use batchplan::{CollisionModel, Obstacle};
+use batchplan::{CollisionModel, Obstacle, Shape};
 use ros_env::geometry_msgs::msg::{Point, Quaternion, Vector3};
 use ros_env::std_msgs::msg::{ColorRGBA, Header};
 use ros_env::visualization_msgs::msg::{Marker, MarkerArray};
@@ -74,7 +74,7 @@ pub(crate) fn obstacle(
     obstacle: &Obstacle,
     mesh: Option<(&[Vec3], &[[u32; 3]])>,
 ) -> Vec<Marker> {
-    let at = obstacle.pose();
+    let at = obstacle.pose;
     let mut marker = Marker {
         header: Header {
             frame_id: link.into(),
@@ -103,27 +103,25 @@ pub(crate) fn obstacle(
         z: at.rotation.z.into(),
         w: at.rotation.w.into(),
     };
-    let scale = match obstacle {
-        Obstacle::Cuboid { half_extents, .. } => {
+    let scale = match obstacle.shape {
+        Shape::Cuboid { half_extents } => {
             marker.type_ = Marker::CUBE;
-            *half_extents * 2.0
+            half_extents * 2.0
         }
-        Obstacle::Sphere { radius, .. } => {
+        Shape::Sphere { radius } => {
             marker.type_ = Marker::SPHERE;
             Vec3::splat(2.0 * radius)
         }
-        Obstacle::Cylinder {
+        Shape::Cylinder {
             radius,
             half_height,
-            ..
         } => {
             marker.type_ = Marker::CYLINDER;
             Vec3::new(2.0 * radius, 2.0 * radius, 2.0 * half_height)
         }
-        Obstacle::Capsule {
+        Shape::Capsule {
             radius,
             half_length,
-            ..
         } => {
             marker.type_ = Marker::CYLINDER;
             marker.scale = Vector3 {

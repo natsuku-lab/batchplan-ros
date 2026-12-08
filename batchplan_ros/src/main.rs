@@ -250,7 +250,6 @@ fn declare_settings(node: &Node) -> Result<(PlannerSettings, Vec<Box<dyn std::an
         match kind {
             Kind::Float => declare!(f64),
             Kind::Integer => declare!(i64),
-            Kind::Boolean => declare!(bool),
         }
     }
     Ok((defaults.with_parameters(&values)?, declared))
