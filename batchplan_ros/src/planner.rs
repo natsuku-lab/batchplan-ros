@@ -498,13 +498,7 @@ impl Planner {
             &states,
             scene,
         );
-        let attached: Vec<&AttachedCollisionObject> = scene
-            .robot_state
-            .attached_collision_objects
-            .iter()
-            .chain(&first.start_state.attached_collision_objects)
-            .collect();
-        let holding = self.holding(&attached, &frames)?;
+        let holding = self.holding(&states, &frames)?;
         let (robot, device, meshes) = holding
             .as_ref()
             .map_or((&self.robot, &self.device, &self.meshes), |h| {
@@ -923,13 +917,17 @@ impl Planner {
     /// holds nothing.
     fn holding(
         &self,
-        attached: &[&AttachedCollisionObject],
+        states: &[&RobotState],
         frames: &Frames,
     ) -> Result<Option<(Robot, Device, MeshModel)>, Refusal> {
+        let attached: Vec<&AttachedCollisionObject> = states
+            .iter()
+            .flat_map(|s| &s.attached_collision_objects)
+            .collect();
         if attached.is_empty() {
             return Ok(None);
         }
-        let objects = scene::attached(attached, frames)?;
+        let objects = scene::attached(&attached, frames)?;
         let mut robot = self.robot.clone();
         for object in &objects {
             robot = robot
@@ -1078,20 +1076,16 @@ impl Planner {
         let scene = PlanningScene::default();
         let group = self.group(&request.group_name)?;
         let start = self.start(&request.start_state, &scene, current)?;
+        let states = [&request.start_state];
         let frames = Frames::new(
             &self.robot,
             &start,
             &self.root,
             &self.virtual_joints,
-            &[&request.start_state],
+            &states,
             &scene,
         );
-        let attached: Vec<&AttachedCollisionObject> = request
-            .start_state
-            .attached_collision_objects
-            .iter()
-            .collect();
-        let holding = self.holding(&attached, &frames)?;
+        let holding = self.holding(&states, &frames)?;
         let (robot, device) = holding
             .as_ref()
             .map_or((&self.robot, &self.device), |h| (&h.0, &h.1));
@@ -1158,36 +1152,40 @@ impl Planner {
         let settings = self
             .planner_settings(&request.group_name, "batchplan")
             .map_err(|e| Refusal::new(Code::INVALID_MOTION_PLAN, e.to_string()))?;
-        let seed = self.start(&request.robot_state, &PlanningScene::default(), current)?;
-        let hand = self.hand(&request.ik_link_name)?;
         let scene = PlanningScene::default();
+        let seed = self.start(&request.robot_state, &scene, current)?;
+        let hand = self.hand(&request.ik_link_name)?;
         let group = self.group(&request.group_name)?;
+        let states = [&request.robot_state];
         let frames = Frames::new(
             &self.robot,
             &seed,
             &self.root,
             &self.virtual_joints,
-            &[&request.robot_state],
+            &states,
             &scene,
         );
         let target = frames
             .pose_of(&request.pose_stamped.header.frame_id)?
             .mul_pose(scene::pose(&request.pose_stamped.pose));
-        let world = scene::world(&scene, &frames, &self.grids, &self.robot, &self.world_links)?;
-        let worlds = self.device.upload(&[world]).map_err(crash)?;
-        let targets = (0..self.robot.hands())
+        let holding = self.holding(&states, &frames)?;
+        let (robot, device) = holding
+            .as_ref()
+            .map_or((&self.robot, &self.device), |h| (&h.0, &h.1));
+        let world = scene::world(&scene, &frames, &self.grids, robot, &self.world_links)?;
+        let worlds = device.upload(&[world]).map_err(crash)?;
+        let targets = (0..robot.hands())
             .map(|h| (h == hand).then_some(target))
             .collect();
         let problem = IkProblem {
             world: WorldId(0),
             targets,
             seed: Some(seed.clone()),
-            hold: outside(&self.robot, &group),
+            hold: outside(robot, &group),
             holding: vec![],
             tool_offsets: vec![],
         };
-        let result =
-            solve_ik(&self.device, &worlds, &[problem], &settings.search.ik).map_err(crash)?;
+        let result = solve_ik(device, &worlds, &[problem], &settings.search.ik).map_err(crash)?;
         result
             .at(0)
             .map(|solutions| solutions.nearest(&seed).to_vec())
