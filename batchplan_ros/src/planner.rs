@@ -25,8 +25,8 @@ use crate::goals::{self, Goal};
 use crate::scene::{self, Frames, Grids};
 use crate::srdf::{Srdf, Tree};
 use crate::{
-    PlannerSettings, Refusal, SearchOptions, constraints, state, trajectory,
-    workcell, world_geometry,
+    PlannerSettings, Refusal, SearchOptions, constraints, state, trajectory, workcell,
+    world_geometry,
 };
 
 type Code = MoveItErrorCodes;
