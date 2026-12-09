@@ -837,6 +837,7 @@ impl Planner {
                 goal: batchplan::Goal::Joints(goal.clone()),
                 start_motion: None,
                 hold: hold.clone(),
+                ongoing: None,
                 constraints: constraints.clone(),
                 holding: vec![],
                 tool_offsets: vec![],

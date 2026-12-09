@@ -1,6 +1,7 @@
 //! The planner through its interface: MoveIt requests and scenes in, trajectories and error codes
 //! out, on MoveIt's own Panda description. Run inside the pixi environment, which provides it.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -324,6 +325,23 @@ fn succeeded(answer: &Answer) {
     );
 }
 
+fn path_length(answer: &Answer) -> f64 {
+    answer
+        .trajectory
+        .joint_trajectory
+        .points
+        .windows(2)
+        .map(|w| {
+            w[0].positions
+                .iter()
+                .zip(&w[1].positions)
+                .map(|(x, y)| (x - y).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        })
+        .sum::<f64>()
+}
+
 /// The planned joints at waypoint `k`, with the joints the trajectory leaves out at `rest`.
 fn waypoint(answer: &Answer, k: usize, rest: &[f32]) -> Vec<f32> {
     joints_at(&answer.trajectory, k, rest)
@@ -551,6 +569,44 @@ fn several_goals_end_at_the_nearest() {
 }
 
 #[test]
+fn independent_arms_choose_the_shorter_returned_trajectory() {
+    // Two tips share rail 0's clock while the cart on rail 1 can arrive independently.
+    let mut urdf = String::from(r#"<robot name="carriages"><link name="base"/>"#);
+    for (i, offset) in [0, 2].into_iter().enumerate() {
+        write!(urdf, r#"
+          <link name="rail{i}"/>
+          <link name="cart{i}"><collision><geometry><sphere radius="0.11"/></geometry></collision></link>
+          <joint name="x{i}" type="prismatic"><parent link="base"/><child link="rail{i}"/>
+            <origin xyz="0 {offset} 0"/><axis xyz="1 0 0"/><limit lower="-1.4" upper="1.4" effort="1" velocity="2"/></joint>
+          <joint name="y{i}" type="prismatic"><parent link="rail{i}"/><child link="cart{i}"/>
+            <axis xyz="0 1 0"/><limit lower="-1.4" upper="1.4" effort="1" velocity="2"/></joint>"#).unwrap();
+    }
+    urdf.push_str("</robot>");
+    let options = PlannerOptions {
+        ee_links: ["rail0", "cart0", "cart1"].map(String::from).into(),
+        ..Default::default()
+    };
+    let planner = Planner::try_new(&urdf, None, &options).unwrap();
+    let names = ["x0", "y0", "x1", "y1"];
+    let start = state(&names, &[0.0; 4]);
+    let run = |goals| {
+        let answer = planner.plan(&request("", goals), &scene(vec![]), Some(&start));
+        succeeded(&answer);
+        answer
+    };
+
+    // The one-axis goal lies between the two lengths of the multi-axis move:
+    // its returned spline is shorter, but following its separate clocks travels farther.
+    let multi = joint_goal(&names, &[0.6, 0.14, 0.025, 0.0]);
+    let single = joint_goal(&names, &[0.6183, 0.0, 0.0, 0.0]);
+    let shorter = run(vec![multi.clone()]);
+    assert!(path_length(&shorter) < path_length(&run(vec![single.clone()])));
+    let expected = shorter.trajectory.joint_trajectory.points.last().unwrap();
+    let chosen = run(vec![single, multi]).trajectory.joint_trajectory;
+    assert_eq!(chosen.points.last().unwrap().positions, expected.positions);
+}
+
+#[test]
 fn obstacles_in_the_scene_are_avoided() {
     let start = [-1.0, 0.3, 0.0, -1.8, 0.0, 2.1, 0.785];
     let goal = [1.0, 0.3, 0.0, -1.8, 0.0, 2.1, 0.785];
@@ -639,24 +695,11 @@ fn closed_meshes_are_obstacles_and_open_ones_are_refused() {
     let with_mesh = blocked(vec![mesh(triangles.clone())]);
     succeeded(&with_mesh);
     // The wall makes the robot go around it: the path gets longer.
-    let length = |a: &Answer| {
-        let p = &a.trajectory.joint_trajectory.points;
-        p.windows(2)
-            .map(|w| {
-                w[0].positions
-                    .iter()
-                    .zip(&w[1].positions)
-                    .map(|(x, y)| (x - y).powi(2))
-                    .sum::<f64>()
-                    .sqrt()
-            })
-            .sum::<f64>()
-    };
     assert!(
-        length(&with_mesh) > length(&free) + 0.1,
+        path_length(&with_mesh) > path_length(&free) + 0.1,
         "{} vs {}",
-        length(&with_mesh),
-        length(&free)
+        path_length(&with_mesh),
+        path_length(&free)
     );
 
     let open = blocked(vec![mesh(triangles[..10].to_vec())]);
