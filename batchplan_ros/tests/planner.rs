@@ -1517,6 +1517,40 @@ fn joint_limits_files_give_the_limits_they_enable() {
 }
 
 #[test]
+fn planner_skips_unknown_joint_limits_and_keeps_planar_components() {
+    let urdf = r#"<robot name="mobile">
+      <link name="world"/>
+      <link name="base"><collision><geometry><sphere radius="0.1"/></geometry></collision></link>
+      <joint name="base_joint" type="planar">
+        <parent link="world"/><child link="base"/><axis xyz="0 0 1"/>
+      </joint>
+    </robot>"#;
+    let joint_limits = batchplan_ros::parse_joint_limits(
+        r#"
+joint_limits:
+  base_joint_x: {has_position_limits: true, min_position: -1.0, max_position: 1.0}
+  base_joint_y: {has_position_limits: true, min_position: -2.0, max_position: 2.0}
+  base_joint_rx: {has_velocity_limits: true, max_velocity: 0.1}
+  other_robot_joint: {has_velocity_limits: true, max_velocity: 0.1}
+"#,
+    )
+    .unwrap();
+    let options = PlannerOptions {
+        joint_limits,
+        ..Default::default()
+    };
+    let planner = Planner::try_new(urdf, None, &options).unwrap();
+    let robot = planner.robot();
+    for (name, limit) in [("base_joint_x", 1.0), ("base_joint_y", 2.0)] {
+        let index = robot.joint_names().iter().position(|n| n == name).unwrap();
+        assert_eq!(
+            (robot.lower()[index], robot.upper()[index]),
+            (-limit, limit)
+        );
+    }
+}
+
+#[test]
 fn lin_moves_the_hand_in_a_straight_line() {
     let start = PLANNER.robot().ee_pose(&full(&READY), Hand(0));
     let goal = Pose::new(start.position + Vec3::new(0.1, 0.1, -0.2), start.rotation);
