@@ -442,7 +442,8 @@ fn joint_goals_return_the_groups_trajectory_from_start_to_goal() {
         );
         assert!((last[j] - goal[j]).abs() < 1e-4, "goal {j}: {}", last[j]);
     }
-    // Waypoints every 20 ms, the last exactly at the end, at rest.
+    // Waypoint spacing is adaptive: every interval stays under the 20 ms limit, and the final
+    // waypoint is at the end, at rest.
     let times: Vec<f64> = t
         .points
         .iter()
@@ -452,12 +453,10 @@ fn joint_goals_return_the_groups_trajectory_from_start_to_goal() {
         times.len() > 10 && times.windows(2).all(|w| w[1] > w[0]),
         "{times:?}"
     );
-    for (k, &time) in times[..times.len() - 1].iter().enumerate() {
-        assert!((time - 0.02 * k as f64).abs() < 1e-6, "point {k} at {time}");
-    }
-    // The motion ends between two 20 ms marks, so the last gap is shorter.
-    let gap = times.last().unwrap() - times[times.len() - 2];
-    assert!(gap > 0.0 && gap < 0.02 - 1e-6, "{gap}");
+    assert!(
+        times.windows(2).all(|w| w[1] - w[0] <= 0.02 + 1e-6),
+        "{times:?}"
+    );
     assert!(
         t.points
             .last()
@@ -883,7 +882,7 @@ fn attached_objects_move_with_their_link() {
 #[test]
 fn velocity_scaling_slows_the_motion() {
     let goal = [0.8, -0.3, 0.2, -1.8, 0.1, 1.9, 0.5];
-    let duration = |scale: f64| {
+    let timing = |scale: f64| {
         let mut r = request("panda_arm", vec![joint_goal(&ARM, &goal)]);
         (
             r.max_velocity_scaling_factor,
@@ -891,20 +890,30 @@ fn velocity_scaling_slows_the_motion() {
         ) = (scale, scale * scale);
         let answer = plan(&r, &scene(vec![]), &READY);
         succeeded(&answer);
-        seconds(
-            &answer
-                .trajectory
-                .joint_trajectory
-                .points
-                .last()
-                .unwrap()
-                .time_from_start,
-        )
+        let points = &answer.trajectory.joint_trajectory.points;
+        let duration = seconds(&points.last().unwrap().time_from_start);
+        let largest_gap = points
+            .windows(2)
+            .map(|w| seconds(&w[1].time_from_start) - seconds(&w[0].time_from_start))
+            .fold(0.0, f64::max);
+        (duration, points.len(), largest_gap)
     };
-    let (full_speed, half) = (duration(1.0), duration(0.5));
+    let (full_speed, slow) = (timing(1.0), timing(0.1));
     assert!(
-        half > 1.9 * full_speed && half < 2.1 * full_speed,
-        "{half} vs {full_speed}"
+        slow.0 > 9.5 * full_speed.0 && slow.0 < 10.5 * full_speed.0,
+        "{} vs {}",
+        slow.0,
+        full_speed.0
+    );
+    assert_eq!(
+        slow.1, full_speed.1,
+        "sample count changed with speed scale"
+    );
+    assert!(
+        full_speed.2 <= 0.02 + 1e-6 && slow.2 <= 0.2 + 1e-6,
+        "maximum gaps: {} and {}",
+        full_speed.2,
+        slow.2
     );
 }
 
@@ -1514,6 +1523,40 @@ fn joint_limits_files_give_the_limits_they_enable() {
         ),
         (None, Some(3.75))
     );
+}
+
+#[test]
+fn planner_skips_unknown_joint_limits_and_keeps_planar_components() {
+    let urdf = r#"<robot name="mobile">
+      <link name="world"/>
+      <link name="base"><collision><geometry><sphere radius="0.1"/></geometry></collision></link>
+      <joint name="base_joint" type="planar">
+        <parent link="world"/><child link="base"/><axis xyz="0 0 1"/>
+      </joint>
+    </robot>"#;
+    let joint_limits = batchplan_ros::parse_joint_limits(
+        r#"
+joint_limits:
+  base_joint_x: {has_position_limits: true, min_position: -1.0, max_position: 1.0}
+  base_joint_y: {has_position_limits: true, min_position: -2.0, max_position: 2.0}
+  base_joint_rx: {has_velocity_limits: true, max_velocity: 0.1}
+  other_robot_joint: {has_velocity_limits: true, max_velocity: 0.1}
+"#,
+    )
+    .unwrap();
+    let options = PlannerOptions {
+        joint_limits,
+        ..Default::default()
+    };
+    let planner = Planner::try_new(urdf, None, &options).unwrap();
+    let robot = planner.robot();
+    for (name, limit) in [("base_joint_x", 1.0), ("base_joint_y", 2.0)] {
+        let index = robot.joint_names().iter().position(|n| n == name).unwrap();
+        assert_eq!(
+            (robot.lower()[index], robot.upper()[index]),
+            (-limit, limit)
+        );
+    }
 }
 
 #[test]
@@ -2151,9 +2194,13 @@ fn update(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> 
 #[test]
 fn a_groups_settings_change_its_requests_and_no_other_groups() {
     let planner = panda(SRDF);
-    let spacing = |trajectory: &RobotTrajectory| {
+    let sampling = |trajectory: &RobotTrajectory| {
         let points = &trajectory.joint_trajectory.points;
-        seconds(&points[1].time_from_start) - seconds(&points[0].time_from_start)
+        let largest_gap = points
+            .windows(2)
+            .map(|w| seconds(&w[1].time_from_start) - seconds(&w[0].time_from_start))
+            .fold(0.0, f64::max);
+        (largest_gap, points.len())
     };
     let goal = [0.6, -0.4, 0.2, -2.0, 0.1, 1.8, 0.6];
     let plan = |group: &str| {
@@ -2166,7 +2213,7 @@ fn a_groups_settings_change_its_requests_and_no_other_groups() {
         let asked = request(group, vec![joint_goal(&names, &values)]);
         let answer = planner.plan(&asked, &scene(vec![]), Some(&current(&READY)));
         succeeded(&answer);
-        spacing(&answer.trajectory)
+        sampling(&answer.trajectory)
     };
     let target = planner.robot().ee_pose(&full(&goal), Hand(0));
     let ik = |group: &str| {
@@ -2189,9 +2236,13 @@ fn a_groups_settings_change_its_requests_and_no_other_groups() {
         asked.header.frame_id = "world".into();
         let answer = planner.cartesian_path(&asked, Some(&current(&READY)));
         assert_eq!(answer.fraction, 1.0, "{}", answer.error_code.message);
-        spacing(&answer.solution)
+        sampling(&answer.solution)
     };
-    assert!((plan("panda_arm") - 0.02).abs() < 1e-6);
+    let arm_default = plan("panda_arm");
+    let hand_default = plan("panda_arm_hand");
+    let arm_line_default = line("panda_arm");
+    let hand_line_default = line("panda_arm_hand");
+    assert!(arm_default.0 <= 0.02 + 1e-6, "{arm_default:?}");
     assert_eq!(ik("panda_arm"), Code::SUCCESS);
 
     // Waypoints five times as far apart, and an IK that cannot get anywhere.
@@ -2203,11 +2254,21 @@ fn a_groups_settings_change_its_requests_and_no_other_groups() {
     planner
         .set_planner_parameters("panda_arm", "batchplan", &slow, false)
         .unwrap();
-    assert!((plan("panda_arm") - 0.1).abs() < 1e-6);
-    assert!((line("panda_arm") - 0.1).abs() < 1e-6);
+    let arm_coarse = plan("panda_arm");
+    let arm_line_coarse = line("panda_arm");
+    assert!(arm_coarse.0 <= 0.1 + 1e-6, "{arm_coarse:?}");
+    assert!(arm_line_coarse.0 <= 0.1 + 1e-6, "{arm_line_coarse:?}");
+    assert!(
+        arm_coarse.1 < arm_default.1,
+        "{arm_coarse:?} vs {arm_default:?}"
+    );
+    assert!(
+        arm_line_coarse.1 < arm_line_default.1,
+        "{arm_line_coarse:?} vs {arm_line_default:?}"
+    );
     assert_eq!(ik("panda_arm"), Code::NO_IK_SOLUTION);
-    assert!((plan("panda_arm_hand") - 0.02).abs() < 1e-6);
-    assert!((line("panda_arm_hand") - 0.02).abs() < 1e-6);
+    assert_eq!(plan("panda_arm_hand"), hand_default);
+    assert_eq!(line("panda_arm_hand"), hand_line_default);
     assert_eq!(ik("panda_arm_hand"), Code::SUCCESS);
 }
 

@@ -4,6 +4,7 @@ How `batchplan_planner` divides a workcell URDF between robot and world collisio
 
 - [Workcells](#workcells)
 - [Collision visualization](#collision-visualization)
+- [Joint limits](#joint-limits)
 - [Search settings](#search-settings)
 - [Execution and cancellation](#execution-and-cancellation)
 
@@ -32,9 +33,76 @@ These obstacles are part of every request, alongside the request's planning scen
 
 batchplan decides which values, shapes and meshes it can plan with, and the node reports its refusal at startup.
 
+Sphere cache keys include the contents of the collision meshes used by the fit
+and any position limits that override the URDF. Editing a collision mesh in
+place triggers a refit. Changing a position limit recomputes the ignored
+self-collision pairs. The cached model's `source` records the fit's inflation and
+budget scale. In unbounded mode, malformed, open, or inconsistently oriented
+meshes can make the actual sphere overhang exceed what those figures suggest.
+
+### Bounded collision spheres
+
+To cap sphere overhang, pass a parameter file at startup.
+
+```yaml
+# bounded-spheres.yaml
+/**:
+  ros__parameters:
+    sphere_budget: 2048
+    sphere_max_overhang: 0.002
+```
+
+```bash
+ros2 launch batchplan_ros planner.launch.py parameters_file:=/absolute/path/bounded-spheres.yaml
+```
+
+`sphere_max_overhang` is a read-only ROS `double` in meters. Its default of
+`-1.0` disables the limit; `0.0` keeps spheres within the closed mesh, and
+`0.002` permits at most 2 mm of overhang. The node maps `-1.0` to
+`SphereOptions::max_overhang: None` and nonnegative values to `Some(value)`.
+`PlannerOptions::sphere_max_overhang` uses the same optional representation.
+
+Bounded fitting caps each final radius at its clearance to the original
+triangle surface plus the requested limit, rounding inward. The sphere budget
+and the overhang limit both hold even where clipping leaves mesh surfaces
+uncovered. Check the `qualify` report's surface gap. Final mesh path
+validation remains enabled.
+
+Bounded mode rejects open, inconsistently wound, or nonfinite meshes and links
+where no sphere fits. The core revalidates the overhang of supplied
+and cached models against the geometry. ROS scene attachments inherit the
+overhang limit. Their sphere budget guides the choice of fitting method.
+Direct core attachments and per-problem held objects use their own sphere options.
+
 ## Collision visualization
 
 `~/collision_spheres` publishes the collision model as a `visualization_msgs/msg/MarkerArray` with transient-local QoS: add an RViz MarkerArray display with matching durability. Robot spheres are cyan and world obstacles orange, each in its link's frame and frame-locked, so they follow TF. A world mesh is drawn as its triangles. The markers show the URDF's model, not the objects of individual planning scenes.
+
+## Joint limits
+
+Set `joint_limits_file` to a MoveIt-style YAML file with a top-level `joint_limits`
+map, or pass the same fields as ROS startup parameters. Pass a ROS parameter file
+to `planner.launch.py` with `parameters_file:=...`.
+
+```yaml
+/**:
+  ros__parameters:
+    joint_limits:
+      panda_joint1:
+        has_velocity_limits: true
+        max_velocity: 2.0
+        has_acceleration_limits: true
+        max_acceleration: 3.75
+```
+
+On the command line, use dotted names such as
+`-p joint_limits.panda_joint1.has_velocity_limits:=true` and
+`-p joint_limits.panda_joint1.max_velocity:=2.0`. ROS parameters override
+individual values from the limits file. Enabled limits require finite values.
+Position bounds must be ordered, and velocity, acceleration, and jerk limits
+must be positive. The planner warns and skips entries for joints absent from
+the robot. Use the expanded names for planar joints (`_x`, `_y`, `_theta`) and
+floating joints (`_x`, `_y`, `_z`, `_rx`, `_ry`, `_rz`).
 
 ## Search settings
 
@@ -45,7 +113,9 @@ The node exposes the following search settings.
 | `ik.*` | `seeds`, `iterations`, `max_step`, `position_tolerance`, `rotation_tolerance`, `rng_seed` |
 | `planning.*` | `seeds`, `control_points`, `max_samples`, `clearance`, `rng_seed` |
 | `cartesian.*` | `step`, `precision`, `rotation_precision` |
-| the node's own | `solutions_per_pose` (4 IK solutions planned to per pose goal), `solution_distance` (0.05, how far apart in joint space they must be), `default_planning_time` (5 s, for requests that allow none), `trajectory_dt` (0.02 s between waypoints) |
+| the node's own | `solutions_per_pose` (4 IK solutions planned to per pose goal), `solution_distance` (0.05, how far apart in joint space they must be), `default_planning_time` (5 s, for requests that allow none), `trajectory_dt` (0.02 s reference time between waypoints and mesh checks at full speed), `trajectory_ds` (0.0 maximum per-joint displacement between waypoints and mesh checks) |
+
+Either spacing limit can be disabled with `0.0`. When both are positive, a waypoint is added when either limit is reached. Both cannot be zero.
 
 When upgrading from 0.18, move `planning.rrt.max_iterations` to `planning.max_samples`. Set `planning.clearance` to the desired shortcut clearance in meters (default 0.01). The initial search requests 1.5 times that distance. The unified `planning.rng_seed` defaults to 0 for search and optimization. In 0.18 it defaulted to 2 and controlled optimization alone. Remove unlisted settings from parameter files and service clients.
 

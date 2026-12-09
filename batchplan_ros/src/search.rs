@@ -35,8 +35,10 @@ macro_rules! search_fields {
 pub struct PlannerSettings {
     /// Native search options used by this configuration.
     pub search: SearchOptions,
-    /// Temporal waypoint spacing in seconds.
+    /// Reference time between waypoints and mesh checks at full speed; zero disables this limit.
     pub trajectory_dt: f32,
+    /// Maximum per-joint displacement between waypoints and mesh checks; zero disables this limit.
+    pub trajectory_ds: f32,
 }
 
 /// The ROS parameter type that carries a setting.
@@ -65,6 +67,7 @@ impl PlannerSettings {
         }
         search_fields!(float, integer, options);
         float!("trajectory_dt", trajectory_dt);
+        float!("trajectory_ds", trajectory_ds);
         kinds
     }
 
@@ -80,6 +83,7 @@ impl PlannerSettings {
         }
         search_fields!(field, field, options);
         field!("trajectory_dt", self.trajectory_dt);
+        field!("trajectory_ds", self.trajectory_ds);
         values
     }
 
@@ -100,6 +104,7 @@ impl PlannerSettings {
         }
         search_fields!(field, field, options);
         field!("trajectory_dt", result.trajectory_dt);
+        field!("trajectory_ds", result.trajectory_ds);
         ensure!(
             remaining.is_empty(),
             "unknown planner parameters: {:?}",
@@ -112,8 +117,16 @@ impl PlannerSettings {
     pub(crate) fn check(&self) -> Result<()> {
         let search = &self.search;
         ensure!(
-            self.trajectory_dt.is_finite() && self.trajectory_dt > 0.0,
-            "trajectory_dt must be finite and positive"
+            self.trajectory_dt.is_finite() && self.trajectory_dt >= 0.0,
+            "trajectory_dt must be finite and nonnegative"
+        );
+        ensure!(
+            self.trajectory_ds.is_finite() && self.trajectory_ds >= 0.0,
+            "trajectory_ds must be finite and nonnegative"
+        );
+        ensure!(
+            self.trajectory_dt > 0.0 || self.trajectory_ds > 0.0,
+            "trajectory_dt and trajectory_ds cannot both be zero"
         );
         ensure!(
             search.solutions_per_pose > 0,
@@ -186,6 +199,7 @@ mod tests {
         let settings = PlannerSettings {
             search: SearchOptions::default(),
             trajectory_dt: 0.01,
+            trajectory_ds: 0.0,
         };
         let original = settings.parameters();
         assert_eq!(
@@ -219,6 +233,7 @@ mod tests {
         let settings = PlannerSettings {
             search: SearchOptions::default(),
             trajectory_dt: 0.02,
+            trajectory_ds: 0.0,
         };
         settings.check().unwrap();
         for (key, value) in [
