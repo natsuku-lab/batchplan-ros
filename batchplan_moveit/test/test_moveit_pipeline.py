@@ -182,22 +182,32 @@ def test_planner_parameters_set_through_moveit_change_batchplans_plans(ros):
     def spacing():
         response = call(node, planning, plan_request(joint_goal(BEYOND_WALL))).motion_plan_response
         assert response.error_code.val == MoveItErrorCodes.SUCCESS, response.error_code.message
-        first, second = response.trajectory.joint_trajectory.points[:2]
+        points = response.trajectory.joint_trajectory.points
         seconds = lambda p: p.time_from_start.sec + 1e-9 * p.time_from_start.nanosec
-        return seconds(second) - seconds(first)
+        largest_gap = max(seconds(b) - seconds(a) for a, b in zip(points, points[1:]))
+        return largest_gap, len(points)
 
     assert shown("panda_arm")["trajectory_dt"] == "0.02"
-    assert spacing() == pytest.approx(0.02, abs=1e-6)
+    default_spacing = spacing()
+    assert default_spacing[0] <= 0.02 + 1e-6, default_spacing
 
     set_parameters("panda_arm", {"trajectory_dt": "0.1", "ik.seeds": "32"})
     assert shown("panda_arm")["trajectory_dt"] == "0.1"
     assert shown("hand")["trajectory_dt"] == "0.02"
-    assert spacing() == pytest.approx(0.1, abs=1e-6)
+    coarse_spacing = spacing()
+    assert coarse_spacing[0] <= 0.1 + 1e-6, coarse_spacing
+    assert coarse_spacing[1] < default_spacing[1], f"{coarse_spacing} vs {default_spacing}"
 
     set_parameters("", {"trajectory_dt": "0.05"})
     assert shown("hand")["trajectory_dt"] == "0.05"
     assert (shown("panda_arm")["trajectory_dt"], shown("panda_arm")["ik.seeds"]) == ("0.05", "32")
-    assert spacing() == pytest.approx(0.05, abs=1e-6)
+    medium_spacing = spacing()
+    assert medium_spacing[0] <= 0.05 + 1e-6, medium_spacing
+    assert coarse_spacing[1] < medium_spacing[1] < default_spacing[1], (
+        coarse_spacing,
+        medium_spacing,
+        default_spacing,
+    )
 
     # A planner left unnamed is batchplan.
     set_parameters("", {"solutions_per_pose": "6"}, planner="")
@@ -206,9 +216,9 @@ def test_planner_parameters_set_through_moveit_change_batchplans_plans(ros):
 
     set_parameters("panda_arm", {"ik.seeds": "0"})
     assert shown("panda_arm")["ik.seeds"] == "32"
-    assert spacing() == pytest.approx(0.05, abs=1e-6)
+    assert spacing() == medium_spacing
 
     for group in ("panda_arm", "hand", "panda_arm_hand"):
         set_parameters(group, {}, replace=True)
     assert shown("panda_arm")["trajectory_dt"] == "0.02"
-    assert spacing() == pytest.approx(0.02, abs=1e-6)
+    assert spacing() == default_spacing

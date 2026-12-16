@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use batchplan_ros::{DeviceKind, Kind, Planner, PlannerOptions, PlannerSettings, SearchOptions};
+use batchplan_ros::{
+    DeviceKind, JointLimitParameters, Kind, Planner, PlannerOptions, PlannerSettings, SearchOptions,
+};
 use rclrs::{
     ActionClient, ActionServer, Context, CreateBasicExecutor, IntoPrimitiveOptions, Node,
     RclrsError, RclrsErrorFilter, RequestedGoal, Service, SpinOptions, log_error, log_info,
@@ -37,8 +39,21 @@ use ros_env::visualization_msgs::msg::MarkerArray;
 
 use crate::execution::{Outcome, Waits, execute};
 
+fn max_overhang_meters(value: f64) -> Result<Option<f32>> {
+    if value == -1.0 {
+        return Ok(None);
+    }
+    let converted = value as f32;
+    anyhow::ensure!(
+        value.is_finite() && value >= 0.0 && converted.is_finite(),
+        "sphere_max_overhang must be -1.0 or finite, nonnegative, and representable as f32"
+    );
+    Ok(Some(converted))
+}
+
 fn main() -> Result<()> {
-    let context = Context::default_from_env()?;
+    let args: Vec<_> = std::env::args().collect();
+    let context = Context::new(args.iter().cloned(), rclrs::InitOptions::default())?;
     let mut executor = context.create_basic_executor();
     let node = executor.create_node("batchplan_planner")?;
 
@@ -86,6 +101,11 @@ fn main() -> Result<()> {
         .map(usize::try_from)
         .transpose()
         .context("sphere_budget must be nonnegative")?;
+    let max_overhang_parameter = node
+        .declare_parameter::<f64>("sphere_max_overhang")
+        .default(-1.0)
+        .read_only()?;
+    let sphere_max_overhang = max_overhang_meters(max_overhang_parameter.get())?;
     let mut seconds = |name: &str, default: f64| -> Result<Duration> {
         let parameter = node
             .declare_parameter::<f64>(name)
@@ -100,17 +120,11 @@ fn main() -> Result<()> {
         response: seconds("controller_response_timeout", 5.0)?,
         margin: seconds("controller_result_margin", 30.0)?,
     };
-    let joint_limits = if limits_file.is_empty() {
-        Default::default()
-    } else {
-        let yaml = std::fs::read_to_string(&limits_file)
-            .with_context(|| format!("reading {limits_file}"))?;
-        batchplan_ros::parse_joint_limits(&yaml)?
-    };
+    let limit_parameters = JointLimitParameters::try_new(&node, &limits_file, &args)?;
     let (settings, _settings_parameters) = declare_settings(&node)?;
     let options = PlannerOptions {
         package_dirs: package_dirs(),
-        joint_limits,
+        joint_limits: limit_parameters.limits,
         ee_links: ee_links.iter().map(|s| s.to_string()).collect(),
         robot_link_roots: robot_link_roots.iter().map(|s| s.to_string()).collect(),
         world_sdf_voxel_size,
@@ -125,7 +139,9 @@ fn main() -> Result<()> {
             PathBuf::from(cache_dir)
         }),
         trajectory_dt: settings.trajectory_dt,
+        trajectory_ds: settings.trajectory_ds,
         sphere_budget,
+        sphere_max_overhang,
         search: settings.search,
     };
 
@@ -216,6 +232,7 @@ fn declare_settings(node: &Node) -> Result<(PlannerSettings, Vec<Box<dyn std::an
     let defaults = PlannerSettings {
         search: SearchOptions::default(),
         trajectory_dt: PlannerOptions::default().trajectory_dt,
+        trajectory_ds: PlannerOptions::default().trajectory_ds,
     };
     let mut values = defaults.parameters();
     let mut declared: Vec<Box<dyn std::any::Any>> = vec![];
@@ -626,4 +643,27 @@ fn default_cache_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("batchplan-ros")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::max_overhang_meters;
+
+    #[test]
+    fn max_overhang_parameter_maps_sentinel_and_rejects_invalid_values() {
+        assert_eq!(max_overhang_meters(-1.0).unwrap(), None);
+        assert_eq!(max_overhang_meters(0.0).unwrap(), Some(0.0));
+        assert_eq!(max_overhang_meters(0.002).unwrap(), Some(0.002f32));
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.001,
+            -1e-300,
+            -2.0,
+            f64::MAX,
+        ] {
+            assert!(max_overhang_meters(value).is_err(), "accepted {value}");
+        }
+    }
 }
