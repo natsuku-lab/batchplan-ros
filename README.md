@@ -71,7 +71,7 @@ In an existing ROS 2 Lyrical or Jazzy workspace, with Rust 1.90 or later, `colco
 ## Configuration
 
 - **Workcells:** `robot_link_roots` keeps fixed tables and fixtures out of the robot's sphere fit and plans around them as world geometry.
-- **Search settings:** Set the batchplan 0.19 search budget with `planning.max_samples` and the search and shortcut clearance with `planning.clearance`. The node accepts these settings as ROS parameters at startup and MoveIt planner parameters while running.
+- **Search settings:** Set the search budget with `planning.max_samples` and the search and shortcut clearance with `planning.clearance`. The node accepts these settings as ROS parameters at startup and MoveIt planner parameters while running.
 - **Cancellation:** cancelling an action stops planning or the controller's goal; every wait on the controller is bounded, and a stop it does not confirm is `CONTROL_FAILED`.
 - **Visualization:** `~/collision_spheres` publishes the collision model as RViz markers.
 
