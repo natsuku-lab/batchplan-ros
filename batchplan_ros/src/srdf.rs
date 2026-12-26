@@ -5,10 +5,16 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::{Context, Result, bail};
 use roxmltree::{Document, Node};
 
-/// A URDF's joints by the links they connect: all MoveIt needs to resolve groups.
+/// The URDF joints used to resolve MoveIt groups and joint limit overrides.
 pub struct Tree {
-    /// joint name, parent link, child link
-    joints: Vec<(String, String, String)>,
+    joints: Vec<Joint>,
+}
+
+struct Joint {
+    name: String,
+    parent: String,
+    child: String,
+    kind: String,
 }
 
 impl Tree {
@@ -31,9 +37,14 @@ impl Tree {
                     .to_string();
                 let parent =
                     child(n, "parent").with_context(|| format!("joint '{name}' has no parent"))?;
-                let link =
+                let child =
                     child(n, "child").with_context(|| format!("joint '{name}' has no child"))?;
-                Ok((name, parent, link))
+                Ok(Joint {
+                    name,
+                    parent,
+                    child,
+                    kind: n.attribute("type").unwrap_or_default().to_string(),
+                })
             })
             .collect::<Result<_>>()?;
         Ok(Self { joints })
@@ -41,15 +52,27 @@ impl Tree {
 
     /// The link no joint has as its child.
     pub fn root(&self) -> Option<&str> {
-        let children: HashSet<&str> = self.joints.iter().map(|(_, _, c)| c.as_str()).collect();
+        let children: HashSet<&str> = self.joints.iter().map(|j| j.child.as_str()).collect();
         self.joints
             .iter()
-            .map(|(_, p, _)| p.as_str())
+            .map(|j| j.parent.as_str())
             .find(|p| !children.contains(p))
     }
 
-    fn parent_joint(&self, link: &str) -> Option<&(String, String, String)> {
-        self.joints.iter().find(|(_, _, c)| c == link)
+    /// The names batchplan accepts after expanding planar and floating URDF joints.
+    pub fn has_limit_joint(&self, name: &str) -> bool {
+        let component = name.rsplit_once('_');
+        self.joints.iter().any(|joint| match joint.kind.as_str() {
+            "planar" => matches!(component, Some((base, "x" | "y" | "theta")) if base == joint.name),
+            "floating" => {
+                matches!(component, Some((base, "x" | "y" | "z" | "rx" | "ry" | "rz")) if base == joint.name)
+            }
+            _ => joint.name == name,
+        })
+    }
+
+    fn parent_joint(&self, link: &str) -> Option<&Joint> {
+        self.joints.iter().find(|j| j.child == link)
     }
 }
 
@@ -148,16 +171,16 @@ impl Srdf {
         for (base, tip) in &group.chains {
             let mut link = tip.as_str();
             while link != base {
-                let (joint, parent, _) = tree
+                let joint = tree
                     .parent_joint(link)
                     .with_context(|| format!("chain {base} → {tip}: {base} is not above {tip}"))?;
-                push(joint);
-                link = parent;
+                push(&joint.name);
+                link = &joint.parent;
             }
         }
         for link in &group.links {
-            if let Some((joint, _, _)) = tree.parent_joint(link) {
-                push(joint);
+            if let Some(joint) = tree.parent_joint(link) {
+                push(&joint.name);
             }
         }
         group.joints.iter().for_each(|j| push(j));
